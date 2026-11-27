@@ -9,6 +9,9 @@ import type {
   WorkflowStep,
 } from '../shared/types';
 import { clearHighlights, highlightElement } from './shadowOverlay';
+import './focusSpotlight';
+import './focusScan';
+import './focusFill';
 
 function detectDomainType(url: string): DomainType {
   const lower = url.toLowerCase();
