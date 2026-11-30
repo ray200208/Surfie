@@ -37,10 +37,14 @@ export interface HighlightTarget {
 
 export interface WorkflowStep {
   selector: string;
-  action: 'fill' | 'click' | 'check' | 'scroll' | 'keypress' | 'seek';
+  action: 'fill' | 'click' | 'check' | 'scroll' | 'keypress' | 'seek' | 'upload';
   personaKey?: keyof PersonaProfile;
   value?: string;
   label?: string;
+  /** Optional text/title to match first (e.g. assignment title or portal item); falls back to selector. */
+  targetText?: string;
+  /** Local file path for `upload` steps (injected via chrome.debugger DOM.setFileInputFiles). */
+  filePath?: string;
   /** Page URL where the step was recorded (enables cross-page / cross-tab replay). */
   url?: string;
   /** Epoch ms when the step was recorded. */
@@ -93,4 +97,13 @@ export interface FillFieldsResult {
   filledCount: number;
   skippedSensitiveCount: number;
   missingSelectors: string[];
+}
+
+export interface PageSnapshot {
+  url: string;
+  scrollX: number;
+  scrollY: number;
+  scrollContainers?: { selector: string; scrollTop: number; scrollLeft: number }[];
+  videos: { selector: string; currentTime: number; paused: boolean }[];
+  inputs: { selector: string; value: string; isContentEditable?: boolean }[];
 }

@@ -65,6 +65,8 @@ export function App() {
   const [isListening, setIsListening] = useState(false);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const isReplayingRef = useRef(false);
+  const activeModeRef = useRef<PandaMode>(activeMode);
+  activeModeRef.current = activeMode;
 
   // Sync active tab metadata on mount + listen for live tab switches from service worker
   useEffect(() => {
@@ -86,15 +88,16 @@ export function App() {
       if (message?.type === 'ACTIVE_TAB_UPDATED') {
         setActiveUrl(message.payload.url);
         setActiveTitle(message.payload.title);
-        if (message.payload.url && !isReplayingRef.current) {
+        // Never kick the user out of Replay when switching tabs (recording, saving, or replaying).
+        if (message.payload.url && activeModeRef.current !== 'replay' && !isReplayingRef.current) {
           getRecBuffer()
             .then((rec) => {
-              if (!rec.active && !isReplayingRef.current) {
+              if (!rec.active && activeModeRef.current !== 'replay' && !isReplayingRef.current) {
                 setActiveMode(autoDetectMode(message.payload.url));
               }
             })
             .catch(() => {
-              if (!isReplayingRef.current) {
+              if (activeModeRef.current !== 'replay' && !isReplayingRef.current) {
                 setActiveMode(autoDetectMode(message.payload.url));
               }
             });

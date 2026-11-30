@@ -4,6 +4,7 @@ import type {
   FillFieldInstruction,
   FillFieldsResult,
   PageContext,
+  PageSnapshot,
   VisibleDomElement,
   StepTarget,
   WorkflowStep,
@@ -133,7 +134,7 @@ function isFinalSubmitElement(el: Element): boolean {
   if (el instanceof HTMLButtonElement && el.type.toLowerCase() === 'submit') return true;
   if (el instanceof HTMLInputElement && el.type.toLowerCase() === 'submit') return true;
   const label = `${el.textContent ?? ''} ${el.getAttribute('value') ?? ''} ${el.getAttribute('aria-label') ?? ''}`.toLowerCase();
-  return /\b(submit|place order|confirm|pay now|checkout|complete)\b/.test(label);
+  return /\b(submit|send|place order|confirm|pay now|checkout|complete)\b/.test(label);
 }
 
 function buildPageContext(): PageContext {
@@ -348,16 +349,27 @@ function buildStep(action: WorkflowStep['action'], el: Element, extra: Partial<W
 
 function pushStep(step: WorkflowStep): void {
   const s: WorkflowStep = { ...step, url: window.location.href, ts: Date.now() };
-  const prev = recordedSteps[recordedSteps.length - 1];
-  const mergeable =
-    prev &&
-    prev.url === s.url &&
-    prev.action === s.action &&
-    prev.selector === s.selector &&
-    (s.action === 'fill' || s.action === 'scroll' || s.action === 'seek');
-  if (mergeable) recordedSteps[recordedSteps.length - 1] = s;
-  else recordedSteps.push(s);
-  persistBuffer();
+  // Read latest buffer from storage before appending so another tab can never wipe prior steps.
+  chrome.storage.local.get([REC_KEY], (r) => {
+    const buf = r[REC_KEY] as RecBuffer | undefined;
+    if (!buf?.active) return;
+    const steps = [...(buf.steps ?? [])];
+    const prev = steps[steps.length - 1];
+    const mergeable =
+      prev &&
+      prev.url === s.url &&
+      prev.action === s.action &&
+      prev.selector === s.selector &&
+      (s.action === 'fill' || s.action === 'scroll' || s.action === 'seek');
+    if (mergeable) steps[steps.length - 1] = s;
+    else steps.push(s);
+    recordedSteps = steps;
+    recStartUrl = buf.startUrl ?? recStartUrl;
+    recRev = (buf.rev ?? recRev) + 1;
+    chrome.storage.local.set({
+      [REC_KEY]: { active: true, steps, rev: recRev, startUrl: recStartUrl },
+    });
+  });
 }
 
 // Debounced actions (scroll / video seek): committed once the user settles.
@@ -415,7 +427,7 @@ function handleRecordClick(event: MouseEvent): void {
   }
   if (!target) return;
   if (isSensitiveField(target)) return;
-  if (target instanceof HTMLInputElement && ['checkbox', 'radio', 'password'].includes(target.type.toLowerCase())) return;
+  if (target instanceof HTMLInputElement && ['checkbox', 'radio', 'password', 'file'].includes(target.type.toLowerCase())) return;
   flushPending();
   pushStep(buildStep('click', target));
 }
@@ -436,6 +448,12 @@ function handleRecordChange(event: Event): void {
     return;
   }
   flushPending();
+
+  if (target instanceof HTMLInputElement && target.type === 'file') {
+    const fileName = target.files?.[0]?.name || target.value;
+    pushStep(buildStep('upload', target, { filePath: fileName, value: fileName }));
+    return;
+  }
 
   if (target instanceof HTMLInputElement && (target.type === 'checkbox' || target.type === 'radio')) {
     pushStep(buildStep('check', target, { value: String(target.checked) }));
@@ -473,6 +491,14 @@ function handleVideoEvent(event: Event): void {
 function handleRecordInput(event: Event): void {
   if (!isRecording) return;
   const target = event.target;
+  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+    if (target instanceof HTMLInputElement && (target.type.toLowerCase() === 'password' || target.type === 'checkbox' || target.type === 'radio' || isSensitiveField(target))) {
+      return;
+    }
+    if (!target.value) return;
+    pushStep(buildStep('fill', target, { value: target.value }));
+    return;
+  }
   if (!(target instanceof HTMLElement)) return;
   const editable = target.isContentEditable
     ? target.closest('[contenteditable], [role="textbox"]') ?? target
@@ -563,10 +589,12 @@ function leadPhrase(s: string): string {
 
 /** For clicks, the recorded text must still be compatible so we never hit an unrelated element. */
 function textCompatible(el: Element, step: WorkflowStep): boolean {
-  const want = lc(step.target?.text);
+  const want = lc(step.target?.text || step.target?.ariaLabel);
   if (!want || step.action !== 'click') return true;
-  const have = lc(el.textContent);
-  if (!have) return true;
+  // Don't enforce text match on big container divs (e.g. Gmail compose wrapper whose inner text changes).
+  if (want.length > 40 || want.includes('loading')) return true;
+  const have = lc(el.textContent || el.getAttribute('aria-label'));
+  if (!have) return false;
   const lead = leadPhrase(want);
   return (
     have.includes(want.slice(0, 30)) ||
@@ -575,11 +603,111 @@ function textCompatible(el: Element, step: WorkflowStep): boolean {
   );
 }
 
-/** Resolve the recorded element: selector → id → XPath → stable attributes → exact text. Never guesses further. */
+function isFillableElement(el: Element): boolean {
+  return (
+    el instanceof HTMLInputElement ||
+    el instanceof HTMLTextAreaElement ||
+    el instanceof HTMLSelectElement ||
+    (el instanceof HTMLElement && (el.isContentEditable || el.getAttribute('role') === 'textbox'))
+  );
+}
+
+function isRenderedElement(el: Element): boolean {
+  const style = window.getComputedStyle(el);
+  if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') === 0) return false;
+  const r = el.getBoundingClientRect();
+  return r.width > 0 && r.height > 0;
+}
+
+const ROW_CONTAINER_SELECTOR =
+  'tr, li, article, section, [role="listitem"], [role="row"], [class*="card"], [class*="item"], [class*="assignment"], [class*="row"], form';
+
+function isClickableControl(el: Element): boolean {
+  return (
+    el instanceof HTMLAnchorElement ||
+    el instanceof HTMLButtonElement ||
+    (el instanceof HTMLInputElement && ['submit', 'button'].includes(el.type.toLowerCase())) ||
+    el.getAttribute('role') === 'button' ||
+    el.getAttribute('role') === 'link'
+  );
+}
+
+/**
+ * Text-first lookup for portal/assignment items (e.g. assignment title).
+ * If the matched element is a heading, label, or container, searches its enclosing
+ * row/card/item container for the relevant clickable control or `<input type="file">`.
+ */
+function findByTargetText(step: WorkflowStep): Element | null {
+  const want = lc(step.targetText);
+  if (!want) return null;
+
+  const onMessagingPage = /\/(messaging|messages|direct|chat)/i.test(window.location.pathname);
+  const isProfileLink = (el: Element) => {
+    const a = el instanceof HTMLAnchorElement ? el : el.closest('a[href]');
+    return Boolean(onMessagingPage && a instanceof HTMLAnchorElement && /\/in\//i.test(a.getAttribute('href') ?? ''));
+  };
+
+  const candidates = Array.from(
+    document.querySelectorAll(
+      'h1, h2, h3, h4, h5, h6, a, button, li, tr, td, [role="listitem"], [role="row"], [role="button"], span, p, div'
+    )
+  ).filter((el) => !el.closest('#pandapilot-shadow-root') && isRenderedElement(el) && !isProfileLink(el));
+
+  const exact = candidates
+    .filter((el) => lc(el.textContent) === want)
+    .sort((a, b) => a.querySelectorAll('*').length - b.querySelectorAll('*').length);
+  const partial = candidates
+    .filter((el) => lc(el.textContent).includes(want))
+    .sort((a, b) => (a.textContent?.length ?? 0) - (b.textContent?.length ?? 0));
+
+  const matches = exact.length ? exact : partial;
+  for (const el of matches) {
+    if (step.action === 'upload') {
+      if (el instanceof HTMLInputElement && el.type === 'file') return el;
+      let container: Element | null = el.closest(ROW_CONTAINER_SELECTOR) ?? el.parentElement;
+      for (let depth = 0; depth < 3 && container && container !== document.body; depth++) {
+        const fileInput = container.querySelector('input[type="file"]');
+        if (fileInput) return fileInput;
+        container = container.parentElement?.closest(ROW_CONTAINER_SELECTOR) ?? container.parentElement;
+      }
+      continue;
+    }
+
+    if (step.action === 'click') {
+      if (isClickableControl(el)) return el;
+      const ancestorClick = el.closest('a[href], button, [role="button"], [role="link"]');
+      if (ancestorClick && isRenderedElement(ancestorClick)) return ancestorClick;
+      let container: Element | null = el.closest(ROW_CONTAINER_SELECTOR) ?? el.parentElement;
+      for (let depth = 0; depth < 2 && container && container !== document.body; depth++) {
+        const control = Array.from(
+          container.querySelectorAll('a[href], button, [role="button"], input[type="submit"], input[type="button"]')
+        ).find((c) => isRenderedElement(c));
+        if (control) return control;
+        container = container.parentElement?.closest(ROW_CONTAINER_SELECTOR) ?? null;
+      }
+      return el;
+    }
+
+    return el;
+  }
+  return null;
+}
+
+/** Resolve the recorded element: targetText → selector → id → XPath → stable attributes → exact text. */
 function resolveStepElement(step: WorkflowStep): Element | null {
+  if (step.targetText) {
+    const byTextTarget = findByTargetText(step);
+    if (byTextTarget) return byTextTarget;
+  }
+
   const t = step.target;
   const ok = (el: Element | null): el is Element =>
-    !!el && (!t || el.tagName.toLowerCase() === t.tag) && textCompatible(el, step);
+    !!el &&
+    (step.action === 'upload' || isRenderedElement(el)) &&
+    (!t || t.tag === '*' || el.tagName.toLowerCase() === t.tag) &&
+    (step.action !== 'fill' || isFillableElement(el)) &&
+    (step.action !== 'upload' || (el instanceof HTMLInputElement && el.type === 'file')) &&
+    textCompatible(el, step);
 
   if (step.selector) {
     try {
@@ -626,6 +754,22 @@ function resolveStepElement(step: WorkflowStep): Element | null {
     if (byAttr) return byAttr;
   }
 
+  if (step.action === 'upload') {
+    const fileInputs = Array.from(document.querySelectorAll('input[type="file"]')).filter(
+      (el) => !el.closest('#pandapilot-shadow-root')
+    );
+    if (fileInputs.length === 1) return fileInputs[0];
+    if (fileInputs.length > 1) {
+      // Prefer an <input type="file"> whose own or enclosing container's aria-label/data-tooltip/title mentions attach/upload.
+      const attachMatch = fileInputs.find((inp) => {
+        const container = inp.closest('label, button, [role="button"], form, div') ?? inp;
+        const desc = `${inp.getAttribute('aria-label') ?? ''} ${inp.getAttribute('title') ?? ''} ${container.getAttribute('aria-label') ?? ''} ${container.getAttribute('data-tooltip') ?? ''} ${container.getAttribute('title') ?? ''}`;
+        return /attach|upload|add file|paperclip|file/i.test(desc);
+      });
+      return attachMatch ?? fileInputs[fileInputs.length - 1];
+    }
+  }
+
   const isTextboxStep =
     step.action === 'fill' ||
     t.role === 'textbox' ||
@@ -653,6 +797,21 @@ function resolveStepElement(step: WorkflowStep): Element | null {
       const textbox = editables.find((el) => el.getAttribute('role') === 'textbox' || (el instanceof HTMLElement && el.isContentEditable));
       if (textbox) return textbox;
     }
+  }
+
+  // Universal accessible-name fallback across all tags (aria-label, data-tooltip, title)
+  const wantLabel = lc(t.ariaLabel || step.label);
+  if (wantLabel && wantLabel.length <= 40) {
+    const labeled = Array.from(document.querySelectorAll('[aria-label], [data-tooltip], [title]')).filter(
+      (el) => !el.closest('#pandapilot-shadow-root') && isRenderedElement(el)
+    );
+    const byLabel = labeled.find((el) => {
+      const a = lc(cleanNotificationBadge(el.getAttribute('aria-label') ?? ''));
+      const dt = lc(el.getAttribute('data-tooltip'));
+      const ti = lc(el.getAttribute('title'));
+      return a === wantLabel || dt === wantLabel || ti === wantLabel;
+    });
+    if (byLabel) return byLabel;
   }
 
   const wantText = lc(t.text);
@@ -770,15 +929,37 @@ async function replayStep(step: WorkflowStep, confirmed = false): Promise<Replay
       clickTarget.scrollIntoView({ behavior: 'auto', block: 'center' });
       // Respond first: the click may navigate away and kill this page's message channel.
       window.setTimeout(() => {
-        const opts = { bubbles: true, cancelable: true, view: window };
+        const r = clickTarget.getBoundingClientRect();
+        const opts = {
+          bubbles: true,
+          cancelable: true,
+          view: window,
+          button: 0,
+          buttons: 1,
+          clientX: r.left + r.width / 2,
+          clientY: r.top + r.height / 2,
+        };
+        clickTarget.focus?.();
         clickTarget.dispatchEvent(new PointerEvent('pointerdown', opts));
         clickTarget.dispatchEvent(new MouseEvent('mousedown', opts));
-        clickTarget.dispatchEvent(new PointerEvent('pointerup', opts));
-        clickTarget.dispatchEvent(new MouseEvent('mouseup', opts));
+        clickTarget.dispatchEvent(new PointerEvent('pointerup', { ...opts, buttons: 0 }));
+        clickTarget.dispatchEvent(new MouseEvent('mouseup', { ...opts, buttons: 0 }));
         clickTarget.click();
       }, 40);
       return { ok: true, status: 'executed', matchedText };
     }
+  }
+
+  if (step.action === 'upload' && el instanceof HTMLInputElement && el.type === 'file') {
+    const uploadId = `pp-upload-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    el.setAttribute('data-pandapilot-upload-id', uploadId);
+    el.scrollIntoView({ behavior: 'auto', block: 'center' });
+    return {
+      ok: true,
+      status: 'executed',
+      matchedText,
+      resolvedSelector: `input[type="file"][data-pandapilot-upload-id="${uploadId}"]`,
+    };
   }
 
   if (step.action === 'check' && el instanceof HTMLInputElement) {
@@ -797,6 +978,16 @@ async function replayStep(step: WorkflowStep, confirmed = false): Promise<Replay
     setNativeValue(el, step.value ?? '');
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
+    // Commit recipient/email chips (e.g. Gmail "To recipients") with Enter.
+    if (
+      el instanceof HTMLInputElement &&
+      (/recipient|^to\b/i.test(`${step.label ?? ''} ${el.getAttribute('aria-label') ?? ''}`) ||
+        /@.+\./.test(step.value ?? ''))
+    ) {
+      const enter = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+      el.dispatchEvent(new KeyboardEvent('keydown', enter));
+      el.dispatchEvent(new KeyboardEvent('keyup', enter));
+    }
     return { ok: true, status: 'executed', matchedText };
   }
 
@@ -816,7 +1007,7 @@ async function replayStep(step: WorkflowStep, confirmed = false): Promise<Replay
       sel.addRange(range);
     }
 
-    el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: val }));
+    // execCommand('insertText') natively handles \n line breaks and fires beforeinput + input.
     let inserted = false;
     try {
       inserted = document.execCommand('insertText', false, val);
@@ -824,18 +1015,21 @@ async function replayStep(step: WorkflowStep, confirmed = false): Promise<Replay
       inserted = false;
     }
 
-    if (!inserted || !(el.innerText || '').includes(val)) {
+    if (!inserted) {
+      const escaped = val
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/\r?\n/g, '<br>');
       const innerP = el.querySelector('p');
       if (innerP) {
-        innerP.textContent = val;
+        innerP.innerHTML = escaped;
       } else {
-        el.innerHTML = `<p>${val.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</p>`;
+        el.innerHTML = `<p>${escaped}</p>`;
       }
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: val }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
     }
-
-    el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: val }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
-    el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: val.slice(-1) || ' ' }));
     return { ok: true, status: 'executed', matchedText };
   }
 
@@ -878,6 +1072,133 @@ async function replayStep(step: WorkflowStep, confirmed = false): Promise<Replay
   };
 }
 
+function capturePageSnapshot(): PageSnapshot {
+  const videos = Array.from(document.querySelectorAll('video'))
+    .filter((v) => v.currentTime > 0)
+    .map((v) => ({
+      selector: buildRobustSelector(v),
+      currentTime: v.currentTime,
+      paused: v.paused,
+    }));
+
+  const inputs: PageSnapshot['inputs'] = [];
+  const fields = Array.from(
+    document.querySelectorAll('input, textarea, [contenteditable="true"], [role="textbox"]')
+  ).filter((el) => !el.closest('#pandapilot-shadow-root') && isRenderedElement(el));
+
+  for (const el of fields) {
+    if (el instanceof HTMLInputElement) {
+      const t = (el.type || 'text').toLowerCase();
+      if (['password', 'hidden', 'checkbox', 'radio', 'file', 'submit', 'button'].includes(t) || isSensitiveField(el)) {
+        continue;
+      }
+      if (el.value) inputs.push({ selector: buildRobustSelector(el), value: el.value });
+    } else if (el instanceof HTMLTextAreaElement) {
+      if (el.value) inputs.push({ selector: buildRobustSelector(el), value: el.value });
+    } else if (el instanceof HTMLElement && el.isContentEditable) {
+      const text = (el.innerText || '').trim();
+      if (text) inputs.push({ selector: buildRobustSelector(el), value: text, isContentEditable: true });
+    }
+    if (inputs.length >= 10) break;
+  }
+
+  // Also capture inner scrollable containers (e.g. web PDF viewers, Google Drive, Docs, chat lists)
+  const scrollContainers = Array.from(document.querySelectorAll('div, main, section, article'))
+    .filter((el) => el.scrollTop > 0 || el.scrollLeft > 0)
+    .sort((a, b) => b.scrollHeight - a.scrollHeight)
+    .slice(0, 5)
+    .map((el) => ({
+      selector: buildRobustSelector(el),
+      scrollTop: Math.round(el.scrollTop),
+      scrollLeft: Math.round(el.scrollLeft),
+    }));
+
+  return {
+    url: window.location.href,
+    scrollX: Math.round(window.scrollX),
+    scrollY: Math.round(window.scrollY),
+    scrollContainers,
+    videos,
+    inputs,
+  };
+}
+
+async function restorePageSnapshot(snapshot: PageSnapshot): Promise<{ ok: boolean }> {
+  // Restore scroll position (window + inner scrollable containers, with retry after dynamic render)
+  const applyScrolls = () => {
+    if (snapshot.scrollX || snapshot.scrollY) {
+      window.scrollTo({ left: snapshot.scrollX, top: snapshot.scrollY, behavior: 'auto' });
+    }
+    for (const c of snapshot.scrollContainers ?? []) {
+      try {
+        const el = document.querySelector(c.selector);
+        if (el) {
+          el.scrollTop = c.scrollTop;
+          el.scrollLeft = c.scrollLeft;
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+  };
+  applyScrolls();
+  window.setTimeout(applyScrolls, 700);
+  window.setTimeout(applyScrolls, 1500);
+
+  // Restore video timestamps
+  for (const vInfo of snapshot.videos) {
+    const v =
+      (document.querySelector(vInfo.selector) as HTMLVideoElement | null) ??
+      document.querySelector('video');
+    if (v) {
+      if (v.readyState < 1) {
+        await new Promise<void>((resolve) => {
+          v.addEventListener('loadedmetadata', () => resolve(), { once: true });
+          window.setTimeout(resolve, 4000);
+        });
+      }
+      v.currentTime = vInfo.currentTime;
+      if (!vInfo.paused) {
+        v.play().catch(() => { /* autoplay may require gesture */ });
+      }
+    }
+  }
+
+  // Restore non-sensitive typed drafts (search queries, mid-message drafts, etc.)
+  for (const inp of snapshot.inputs) {
+    let el: Element | null = null;
+    try {
+      el = document.querySelector(inp.selector);
+    } catch {
+      el = null;
+    }
+    if (!el) continue;
+    if (el instanceof HTMLInputElement && (el.type.toLowerCase() === 'password' || isSensitiveField(el))) continue;
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+      el.focus();
+      setNativeValue(el, inp.value);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    } else if (inp.isContentEditable && el instanceof HTMLElement && el.isContentEditable) {
+      el.focus();
+      const sel = window.getSelection();
+      if (sel) {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      try {
+        document.execCommand('insertText', false, inp.value);
+      } catch {
+        el.textContent = inp.value;
+      }
+    }
+  }
+
+  return { ok: true };
+}
+
 chrome.runtime.onMessage.addListener((message: PandaMessage, _sender, sendResponse) => {
   if (!message || typeof message !== 'object') return false;
 
@@ -918,6 +1239,14 @@ chrome.runtime.onMessage.addListener((message: PandaMessage, _sender, sendRespon
     }
     case 'REPLAY_STEP': {
       replayStep(message.payload.step, Boolean(message.payload.confirmed)).then(sendResponse);
+      return true;
+    }
+    case 'CAPTURE_SNAPSHOT': {
+      sendResponse(capturePageSnapshot());
+      return false;
+    }
+    case 'RESTORE_SNAPSHOT': {
+      restorePageSnapshot(message.payload.snapshot).then(sendResponse);
       return true;
     }
     default:
