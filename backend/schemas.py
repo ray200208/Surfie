@@ -114,3 +114,8 @@ class AnalyzeResponse(BaseModel):
     recommendation: RecommendedDecision
     powered_by: str = "FastAPI + Gemini Flash"
     execution_layer: str = "LAYER_C_DOM"
+
+
+class TtsRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=1200)
+    language: Literal["en", "hi", "ta"] | None = None

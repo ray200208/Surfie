@@ -8,7 +8,9 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 
+import elevenlabs_service
 import gemini_service
 from schemas import (
     AnalyzeRequest,
@@ -17,6 +19,7 @@ from schemas import (
     ClarifyResponse,
     NormalizedOption,
     RecommendedDecision,
+    TtsRequest,
 )
 from true_cost import normalize_option_cost, rank_options
 
@@ -60,10 +63,20 @@ def health() -> dict[str, Any]:
     return {
         "status": "ok",
         "geminiConfigured": gemini_service.is_gemini_configured(),
+        "elevenlabsConfigured": elevenlabs_service.is_elevenlabs_configured(),
         "keyMode": gemini_service.get_key_mode(),
         "fastModel": gemini_service.FAST_MODEL,
         "proModel": gemini_service.PRO_MODEL,
     }
+
+
+@app.post("/api/tts")
+def text_to_speech(req: TtsRequest) -> Response:
+    try:
+        audio_bytes = elevenlabs_service.synthesize_speech(req.text, req.language)
+        return Response(content=audio_bytes, media_type="audio/mpeg")
+    except elevenlabs_service.ElevenLabsUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @app.post("/api/compare/clarify", response_model=ClarifyResponse)

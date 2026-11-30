@@ -18,8 +18,8 @@ from schemas import (
 
 load_dotenv(Path(__file__).resolve().parent / ".env")
 
-FAST_MODEL = os.getenv("GEMINI_FAST_MODEL", "gemini-3.8-flash")
-PRO_MODEL = os.getenv("GEMINI_PRO_MODEL", "gemini-3.1-pro-preview")
+FAST_MODEL = os.getenv("GEMINI_FAST_MODEL", "gemini-2.5-flash")
+PRO_MODEL = os.getenv("GEMINI_PRO_MODEL", "gemini-2.5-pro")
 
 
 def get_key_mode() -> str:
