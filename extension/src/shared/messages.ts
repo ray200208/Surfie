@@ -3,6 +3,7 @@ import type {
   FillFieldsResult,
   HighlightTarget,
   PageContext,
+  PageSnapshot,
   VisibleDomElement,
   WorkflowStep,
 } from './types';
@@ -11,6 +12,8 @@ export interface ReplayStepResult {
   ok: boolean;
   status: 'executed' | 'skipped_sensitive' | 'requires_confirmation' | 'not_found';
   matchedText?: string;
+  /** Unique selector for a resolved `<input type="file">` (used by chrome.debugger DOM.setFileInputFiles). */
+  resolvedSelector?: string;
   error?: string;
 }
 
@@ -23,6 +26,8 @@ export type PandaMessage =
   | { type: 'START_RECORDING' }
   | { type: 'STOP_RECORDING' }
   | { type: 'REPLAY_STEP'; payload: { step: WorkflowStep; confirmed?: boolean } }
+  | { type: 'CAPTURE_SNAPSHOT' }
+  | { type: 'RESTORE_SNAPSHOT'; payload: { snapshot: PageSnapshot } }
   | { type: 'ACTIVE_TAB_UPDATED'; payload: { tabId: number; url: string; title: string } }
   | { type: 'ROUTE_TO_ACTIVE_TAB'; payload: Exclude<PandaMessage, { type: 'ROUTE_TO_ACTIVE_TAB' }> };
 
@@ -35,6 +40,8 @@ export interface PandaResponseMap {
   START_RECORDING: { ok: boolean; recording: boolean };
   STOP_RECORDING: { ok: boolean; steps: WorkflowStep[] };
   REPLAY_STEP: ReplayStepResult;
+  CAPTURE_SNAPSHOT: PageSnapshot;
+  RESTORE_SNAPSHOT: { ok: boolean };
 }
 
 export type RequestMessageType = keyof PandaResponseMap;
@@ -48,6 +55,27 @@ export async function sendToBackground<T = unknown>(message: PandaMessage): Prom
       const err = chrome.runtime.lastError;
       if (err) {
         reject(new Error(err.message));
+        return;
+      }
+      resolve(response);
+    });
+  });
+}
+
+/** Send a strictly typed message to a specific tab ID (enables background multitasking). */
+export async function sendToTab<T extends RequestMessageType>(
+  tabId: number,
+  message: Extract<PandaMessage, { type: T }>
+): Promise<PandaResponseMap[T]> {
+  return new Promise((resolve, reject) => {
+    chrome.tabs.sendMessage(tabId, message, (response: PandaResponseMap[T]) => {
+      const err = chrome.runtime.lastError;
+      if (err) {
+        reject(
+          new Error(
+            'Content script not loaded on this tab yet. Refresh the webpage once and try again.'
+          )
+        );
         return;
       }
       resolve(response);
@@ -78,18 +106,5 @@ export async function sendToActiveTab<T extends RequestMessageType>(
     throw new Error('PandaPilot cannot inspect Chrome internal pages. Open any normal website tab.');
   }
 
-  return new Promise((resolve, reject) => {
-    chrome.tabs.sendMessage(activeTab.id!, message, (response: PandaResponseMap[T]) => {
-      const err = chrome.runtime.lastError;
-      if (err) {
-        reject(
-          new Error(
-            'Content script not loaded on this tab yet. Refresh the webpage once and try again.'
-          )
-        );
-        return;
-      }
-      resolve(response);
-    });
-  });
+  return sendToTab(activeTab.id, message);
 }

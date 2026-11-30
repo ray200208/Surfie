@@ -1,10 +1,10 @@
-import { sendToActiveTab, type ReplayStepResult } from '../../shared/messages';
+import { sendToActiveTab, sendToTab, type ReplayStepResult } from '../../shared/messages';
 import { deleteWorkflowRecipe, saveWorkflowRecipe } from '../../shared/storage';
-import type { WorkflowRecipe, WorkflowStep } from '../../shared/types';
+import type { PageSnapshot, WorkflowRecipe, WorkflowStep } from '../../shared/types';
 
 export type StepStatus = 'pending' | 'running' | 'awaiting' | 'completed' | 'failed' | 'skipped';
 
-const HIGH_STAKES = /(submit|place\s*order|checkout|pay\b|pay\s*now|buy\s*now|confirm\s*order|purchase|book\s*now|finali[sz]e)/i;
+const HIGH_STAKES = /(submit|send\b|place\s*order|checkout|pay\b|pay\s*now|buy\s*now|confirm\s*order|purchase|book\s*now|finali[sz]e)/i;
 const SENSITIVE = /(password|passwd|pwd|otp|cvv|cvc|pin\b|card.?number)/i;
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -202,6 +202,307 @@ export async function ensureStepPage(step: WorkflowStep, isAborted: () => boolea
   throw new Error(`Expected page ${step.url} but the browser is on ${cur?.url ?? 'an unknown page'}`);
 }
 
+/** Attach chrome.debugger to set a local file path on `<input type="file">`, detaching cleanly in `finally`. */
+export async function uploadFileViaDebugger(
+  tabId: number,
+  selector: string,
+  filePath: string
+): Promise<void> {
+  if (!chrome.debugger?.attach) {
+    throw new Error('chrome.debugger API unavailable. Ensure "debugger" permission is enabled and reload the extension.');
+  }
+  const target: chrome.debugger.Debuggee = { tabId };
+  let attached = false;
+  try {
+    await chrome.debugger.attach(target, '1.3');
+    attached = true;
+    const doc = (await chrome.debugger.sendCommand(target, 'DOM.getDocument', { depth: -1 })) as {
+      root?: { nodeId?: number };
+    };
+    if (!doc?.root?.nodeId) {
+      throw new Error('Failed to retrieve DOM document root via chrome.debugger.');
+    }
+    const found = (await chrome.debugger.sendCommand(target, 'DOM.querySelector', {
+      nodeId: doc.root.nodeId,
+      selector,
+    })) as { nodeId?: number };
+    if (!found?.nodeId) {
+      throw new Error(`File input not found for selector "${selector}".`);
+    }
+    await chrome.debugger.sendCommand(target, 'DOM.setFileInputFiles', {
+      nodeId: found.nodeId,
+      files: [filePath],
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`File upload failed: ${msg}`);
+  } finally {
+    if (attached) {
+      try {
+        await chrome.debugger.detach(target);
+      } catch {
+        /* tab may have navigated or closed */
+      }
+    }
+  }
+}
+
+export type MessagingAppId =
+  | 'gmail'
+  | 'linkedin'
+  | 'whatsapp'
+  | 'telegram'
+  | 'teams'
+  | 'gchat'
+  | 'snapchat'
+  | 'discord'
+  | 'slack'
+  | 'instagram';
+
+export interface MessagingAppConfig {
+  id: MessagingAppId;
+  label: string;
+  url: string;
+  needsSubject?: boolean;
+}
+
+export const MESSAGING_APPS: MessagingAppConfig[] = [
+  { id: 'gmail', label: 'Gmail', url: 'https://mail.google.com/mail/u/0/#inbox', needsSubject: true },
+  { id: 'whatsapp', label: 'WhatsApp Web', url: 'https://web.whatsapp.com/' },
+  { id: 'linkedin', label: 'LinkedIn', url: 'https://www.linkedin.com/messaging/' },
+  { id: 'gchat', label: 'Google Chat', url: 'https://chat.google.com/' },
+  { id: 'discord', label: 'Discord', url: 'https://discord.com/channels/@me' },
+  { id: 'snapchat', label: 'Snapchat Web', url: 'https://web.snapchat.com/' },
+  { id: 'telegram', label: 'Telegram Web', url: 'https://web.telegram.org/a/' },
+  { id: 'teams', label: 'Microsoft Teams', url: 'https://teams.microsoft.com/' },
+  { id: 'slack', label: 'Slack', url: 'https://app.slack.com/client' },
+  { id: 'instagram', label: 'Instagram DMs', url: 'https://www.instagram.com/direct/inbox/' },
+];
+
+/** Switch to an already-open tab for the app, or navigate the active tab to its URL. */
+export async function openOrSwitchToApp(appUrl: string): Promise<void> {
+  const want = new URL(appUrl);
+  const tabs = await chrome.tabs.query({ currentWindow: true });
+  const existing = tabs.find((t) => {
+    try {
+      return new URL(t.url ?? '').origin === want.origin;
+    } catch {
+      return false;
+    }
+  });
+  if (existing?.id) {
+    await chrome.tabs.update(existing.id, { active: true });
+    let curPath = '';
+    try {
+      curPath = new URL(existing.url ?? '').pathname;
+    } catch {
+      curPath = '';
+    }
+    const wantPath = want.pathname.replace(/\/$/, '');
+    if (wantPath && !curPath.startsWith(wantPath)) {
+      await chrome.tabs.update(existing.id, { url: appUrl });
+      await nextTabEvent(600);
+    }
+    await waitForActiveTabLoaded();
+    return;
+  }
+  const active = await getActiveTab();
+  if (active?.id) {
+    await chrome.tabs.update(active.id, { url: appUrl });
+  } else {
+    await chrome.tabs.create({ url: appUrl });
+  }
+  await nextTabEvent(600);
+  await waitForActiveTabLoaded();
+}
+
+/** Build semantic, 0-token steps for sending a message (with optional file attachment) on any supported app. */
+export function buildUniversalMessageSteps(
+  appId: MessagingAppId,
+  recipient: string,
+  message: string,
+  subject = '',
+  filePath = ''
+): WorkflowStep[] {
+  const r = recipient.trim();
+  const m = message.trim();
+  const s = subject.trim();
+  const f = filePath.trim();
+  const uploadStep: WorkflowStep | null = f
+    ? { action: 'upload', selector: 'input[type="file"]', filePath: f, value: f, label: 'Attach file' }
+    : null;
+
+  if (appId === 'gmail') {
+    const steps: WorkflowStep[] = [
+      { action: 'click', selector: '[gh="cm"]', targetText: 'Compose', label: 'Compose' },
+      { action: 'fill', selector: 'input[aria-label*="To"], input[peoplekit-id]', value: r, label: 'To recipients' },
+    ];
+    if (s) {
+      steps.push({ action: 'fill', selector: 'input[name="subjectbox"]', value: s, label: 'Subject' });
+    }
+    if (m) {
+      steps.push({ action: 'fill', selector: 'div[aria-label="Message Body"][contenteditable="true"]', value: m, label: 'Message Body' });
+    }
+    if (uploadStep) steps.push(uploadStep);
+    steps.push({ action: 'click', selector: 'div[aria-label*="Send"][role="button"]', label: 'Send' });
+    return steps;
+  }
+
+  if (appId === 'whatsapp') {
+    const steps: WorkflowStep[] = [
+      { action: 'fill', selector: 'div[role="textbox"][aria-label*="Search"], div[contenteditable="true"][data-tab="3"]', value: r, label: 'Search chat' },
+      { action: 'click', selector: '', targetText: r, label: r },
+    ];
+    if (m) steps.push({ action: 'fill', selector: 'footer div[role="textbox"][contenteditable="true"]', value: m, label: 'Type a message' });
+    if (uploadStep) steps.push(uploadStep);
+    steps.push({ action: 'click', selector: 'button[aria-label="Send"], span[data-icon="send"]', label: 'Send' });
+    return steps;
+  }
+
+  if (appId === 'telegram') {
+    const steps: WorkflowStep[] = [
+      { action: 'fill', selector: 'input#telegram-search-input, input[placeholder*="Search"]', value: r, label: 'Search' },
+      { action: 'click', selector: '', targetText: r, label: r },
+    ];
+    if (m) steps.push({ action: 'fill', selector: '#editable-message-text, div[contenteditable="true"][role="textbox"]', value: m, label: 'Message' });
+    if (uploadStep) steps.push(uploadStep);
+    steps.push({ action: 'click', selector: 'button[aria-label*="Send"], button.send', label: 'Send' });
+    return steps;
+  }
+
+  // Universal generic chat pipeline (LinkedIn, Google Chat, Discord, Snapchat, Teams, Slack, Instagram):
+  const sendWithEnter = appId === 'discord' || appId === 'snapchat';
+  const steps: WorkflowStep[] = [{ action: 'click', selector: '', targetText: r, label: r }];
+  if (m) {
+    steps.push({ action: 'fill', selector: 'div[role="textbox"][contenteditable="true"], [contenteditable="true"], textarea', value: m, label: 'Message' });
+  }
+  if (uploadStep) steps.push(uploadStep);
+  steps.push(
+    sendWithEnter
+      ? { action: 'keypress', selector: 'div[role="textbox"][contenteditable="true"], [contenteditable="true"], textarea', value: 'Enter', label: 'Send (Enter)' }
+      : { action: 'click', selector: 'button[type="submit"], button[aria-label*="Send"], div[role="button"][aria-label*="Send"]', label: 'Send' }
+  );
+  return steps;
+}
+
+/** Event-driven wait until a specific tab finishes loading. */
+export async function waitForTabLoaded(tabId: number, timeoutMs = 15000): Promise<void> {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      if (tab && tab.status === 'complete') return;
+    } catch {
+      return;
+    }
+    await nextTabEvent(500);
+  }
+}
+
+export type ExecutionMode = 'background' | 'current';
+
+/**
+ * Open the app either in a background multitasking window (leaving the user's current tab untouched)
+ * or in the current tab (optionally capturing a PageSnapshot first so we can restore scroll, video
+ * timestamp, and typed drafts afterward).
+ */
+export async function openAppForExecution(
+  appUrl: string,
+  mode: ExecutionMode,
+  captureForRestore: boolean
+): Promise<{ tabId: number; snapshot: PageSnapshot | null }> {
+  if (mode === 'background') {
+    const win = await chrome.windows.create({
+      url: appUrl,
+      focused: false,
+      width: 1120,
+      height: 820,
+    });
+    const tabId = win?.tabs?.[0]?.id;
+    if (!tabId) throw new Error('Failed to open background window for multitasking.');
+    await nextTabEvent(600);
+    await waitForTabLoaded(tabId);
+    return { tabId, snapshot: null };
+  }
+
+  const active = await getActiveTab();
+  if (!active?.id) throw new Error('No active browser tab found.');
+  let snapshot: PageSnapshot | null = null;
+  if (captureForRestore && active.url && !active.url.startsWith('chrome://')) {
+    try {
+      snapshot = await sendToTab(active.id, { type: 'CAPTURE_SNAPSHOT' });
+    } catch {
+      snapshot = { url: active.url, scrollX: 0, scrollY: 0, videos: [], inputs: [] };
+    }
+  }
+  await chrome.tabs.update(active.id, { url: appUrl });
+  await nextTabEvent(600);
+  await waitForTabLoaded(active.id);
+  return { tabId: active.id, snapshot };
+}
+
+/** Navigate `tabId` back to `snapshot.url` and restore scroll position, video timestamp, and typed drafts. */
+export async function restoreTabSnapshot(tabId: number, snapshot: PageSnapshot): Promise<void> {
+  await chrome.tabs.update(tabId, { url: snapshot.url, active: true });
+  await nextTabEvent(600);
+  await waitForTabLoaded(tabId);
+  const end = Date.now() + 8000;
+  while (Date.now() < end) {
+    try {
+      await sendToTab(tabId, { type: 'RESTORE_SNAPSHOT', payload: { snapshot } });
+      return;
+    } catch {
+      await nextTabEvent(400);
+    }
+  }
+}
+
+export async function focusTabWindow(tabId: number): Promise<void> {
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    if (tab.windowId !== undefined) {
+      await chrome.windows.update(tab.windowId, { focused: true });
+    }
+    await chrome.tabs.update(tabId, { active: true });
+  } catch {
+    /* ignore if tab/window closed */
+  }
+}
+
+/** Send REPLAY_STEP to a specific tabId (supports background multitasking + file uploads). */
+export async function sendStepToTab(
+  tabId: number,
+  step: WorkflowStep,
+  confirmed: boolean,
+  isAborted: () => boolean,
+  timeoutMs = 12000
+): Promise<ReplayStepResult> {
+  const end = Date.now() + timeoutMs;
+  let lastErr = 'Timed out';
+  while (Date.now() < end && !isAborted()) {
+    try {
+      await waitForTabLoaded(tabId, 8000);
+      const res = await sendToTab(tabId, { type: 'REPLAY_STEP', payload: { step, confirmed } });
+      if (step.action === 'upload' && res.ok) {
+        const filePath = (step.filePath ?? step.value ?? '').trim();
+        if (!filePath) {
+          return { ok: false, status: 'not_found', error: 'No local file path provided for upload step.' };
+        }
+        const targetSelector = res.resolvedSelector || step.selector;
+        await uploadFileViaDebugger(tabId, targetSelector, filePath);
+      }
+      return res;
+    } catch (err) {
+      lastErr = err instanceof Error ? err.message : String(err);
+      if (step.action === 'upload' && lastErr.startsWith('File upload failed:')) {
+        return { ok: false, status: 'not_found', error: lastErr };
+      }
+    }
+    await nextTabEvent(400);
+  }
+  return { ok: false, status: 'not_found', error: lastErr };
+}
+
 /** Send REPLAY_STEP; only retries when the content script isn't reachable yet (page still loading). */
 export async function sendStepWithRetry(
   step: WorkflowStep,
@@ -214,9 +515,25 @@ export async function sendStepWithRetry(
   while (Date.now() < end && !isAborted()) {
     try {
       await waitForActiveTabLoaded(8000);
-      return await sendToActiveTab({ type: 'REPLAY_STEP', payload: { step, confirmed } });
+      const res = await sendToActiveTab({ type: 'REPLAY_STEP', payload: { step, confirmed } });
+      if (step.action === 'upload' && res.ok) {
+        const filePath = (step.filePath ?? step.value ?? '').trim();
+        if (!filePath) {
+          return { ok: false, status: 'not_found', error: 'No local file path provided for upload step.' };
+        }
+        const tab = await getActiveTab();
+        if (!tab?.id) {
+          return { ok: false, status: 'not_found', error: 'No active tab available for file upload.' };
+        }
+        const targetSelector = res.resolvedSelector || step.selector;
+        await uploadFileViaDebugger(tab.id, targetSelector, filePath);
+      }
+      return res;
     } catch (err) {
       lastErr = err instanceof Error ? err.message : String(err);
+      if (step.action === 'upload' && lastErr.startsWith('File upload failed:')) {
+        return { ok: false, status: 'not_found', error: lastErr };
+      }
     }
     await nextTabEvent(400);
   }

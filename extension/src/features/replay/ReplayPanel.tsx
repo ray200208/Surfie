@@ -18,6 +18,14 @@ import { getVaultState } from '../../shared/storage';
 import type { ExecutionLayer, WorkflowRecipe, WorkflowStep } from '../../shared/types';
 import {
   type StepStatus,
+  type MessagingAppId,
+  type ExecutionMode,
+  MESSAGING_APPS,
+  buildUniversalMessageSteps,
+  openAppForExecution,
+  focusTabWindow,
+  restoreTabSnapshot,
+  sendStepToTab,
   buildRecipe,
   isHighStakesStep,
   isSensitiveStep,
@@ -39,6 +47,7 @@ interface ReplayPanelProps {
 }
 
 const RECORDED_ID = '__recorded__';
+const QUICK_ID = '__quick__';
 
 export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onReplayingChange }) => {
   const [workflows, setWorkflows] = useState<WorkflowRecipe[]>([]);
@@ -57,6 +66,18 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
   const [liveSteps, setLiveSteps] = useState<WorkflowStep[]>([]);
   const [recordedStart, setRecordedStart] = useState<string | undefined>(undefined);
   const [stepOverrides, setStepOverrides] = useState<Record<number, string>>({});
+  const [quickApp, setQuickApp] = useState<MessagingAppId>('gmail');
+  const [quickTo, setQuickTo] = useState('');
+  const [quickSubject, setQuickSubject] = useState('');
+  const [quickMsg, setQuickMsg] = useState('');
+  const [quickFile, setQuickFile] = useState('');
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [quickSteps, setQuickSteps] = useState<WorkflowStep[]>([]);
+  const [runMode, setRunMode] = useState<ExecutionMode>('background');
+  const [restoreAfter, setRestoreAfter] = useState(true);
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [uploadTarget, setUploadTarget] = useState('');
+  const [uploadPath, setUploadPath] = useState('');
 
   const abortRef = useRef(false);
   const confirmResolverRef = useRef<((ok: boolean) => void) | null>(null);
@@ -82,7 +103,9 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
   const activeSteps: WorkflowStep[] =
     selectedId === RECORDED_ID
       ? recordedSteps
-      : workflows.find((w) => w.id === selectedId)?.steps ?? [];
+      : selectedId === QUICK_ID
+        ? quickSteps
+        : workflows.find((w) => w.id === selectedId)?.steps ?? [];
 
   // Recording buffer lives in chrome.storage so it survives navigations & tab switches.
   useEffect(() => {
@@ -196,18 +219,32 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
         ov !== undefined && ov.trim() !== ''
           ? rawStep.action === 'fill'
             ? { ...rawStep, value: ov }
-            : rawStep.action === 'click'
-              ? {
+            : rawStep.action === 'upload'
+              ? { ...rawStep, filePath: ov.trim(), value: ov.trim() }
+              : rawStep.action === 'click'
+                ? {
                   ...rawStep,
-                  selector: '',
+                  targetText: ov.trim(),
                   label: ov.trim(),
                   target: { ...(rawStep.target ?? { tag: '*' }), text: ov.trim() },
                 }
-              : rawStep
+                : rawStep
           : rawStep;
       setActiveStepIndex(i);
 
       if (isSensitiveStep(step)) {
+        setStatusAt(i, 'skipped');
+        continue;
+      }
+
+      // Skip redundant clicks on hidden <input type="file"> right before an `upload` step
+      // (chrome.debugger injects the file directly without opening the OS file picker).
+      const nextStep = steps[i + 1];
+      if (
+        step.action === 'click' &&
+        nextStep?.action === 'upload' &&
+        (step.target?.type === 'file' || (step.target?.tag === 'input' && step.label === 'input'))
+      ) {
         setStatusAt(i, 'skipped');
         continue;
       }
@@ -278,6 +315,140 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
     setActiveStepIndex(null);
   };
 
+  const handleQuickSend = async () => {
+    if (isReplaying || !quickTo.trim() || (!quickMsg.trim() && !quickFile.trim())) return;
+    const app = MESSAGING_APPS.find((a) => a.id === quickApp)!;
+    const steps = buildUniversalMessageSteps(quickApp, quickTo, quickMsg, quickSubject, quickFile);
+    setQuickSteps(steps);
+    setSelectedId(QUICK_ID);
+    abortRef.current = false;
+    setIsReplaying(true);
+    setReplayResult(null);
+    setStepStatuses(steps.map(() => 'pending'));
+
+    let targetTabId: number | null = null;
+    let savedSnapshot: Awaited<ReturnType<typeof openAppForExecution>>['snapshot'] = null;
+    try {
+      setStatusNote(
+        runMode === 'background'
+          ? `Opening ${app.label} in background window…`
+          : `Opening ${app.label} in current tab…`
+      );
+      const opened = await openAppForExecution(app.url, runMode, runMode === 'current' && restoreAfter);
+      targetTabId = opened.tabId;
+      savedSnapshot = opened.snapshot;
+    } catch (err) {
+      setReplayResult({ ok: false, msg: err instanceof Error ? err.message : `Failed to open ${app.label}.` });
+      setIsReplaying(false);
+      return;
+    }
+
+    let failed = false;
+    for (let i = 0; i < steps.length; i++) {
+      if (abortRef.current) break;
+      const step = steps[i];
+      setActiveStepIndex(i);
+
+      let confirmed = false;
+      if (isHighStakesStep(step)) {
+        if (runMode === 'background') await focusTabWindow(targetTabId);
+        setStatusAt(i, 'awaiting');
+        confirmed = await waitForConfirmation(step);
+        if (!confirmed || abortRef.current) {
+          setStatusAt(i, 'failed');
+          abortRef.current = true;
+          break;
+        }
+      }
+
+      setStatusAt(i, 'running');
+      const aborted = () => abortRef.current;
+      try {
+        let res = await sendStepToTab(targetTabId, step, confirmed, aborted, 12000);
+        if (res.status === 'requires_confirmation' && !confirmed) {
+          if (runMode === 'background') await focusTabWindow(targetTabId);
+          setStatusAt(i, 'awaiting');
+          const ok = await waitForConfirmation(step);
+          if (!ok || abortRef.current) {
+            setStatusAt(i, 'failed');
+            abortRef.current = true;
+            break;
+          }
+          setStatusAt(i, 'running');
+          res = await sendStepToTab(targetTabId, step, true, aborted, 12000);
+        }
+        if (!res.ok) {
+          setStatusAt(i, 'failed');
+          setReplayResult({ ok: false, msg: `Step ${i + 1} failed: ${res.error ?? res.status} (${step.label || step.selector})` });
+          failed = true;
+          break;
+        }
+        setStatusAt(i, 'completed');
+      } catch (err) {
+        setStatusAt(i, 'failed');
+        setReplayResult({ ok: false, msg: `Step ${i + 1} failed: ${err instanceof Error ? err.message : 'Replay failed.'}` });
+        failed = true;
+        break;
+      }
+      if (i < steps.length - 1) await humanDelay();
+    }
+
+    if (!failed && !abortRef.current && savedSnapshot && targetTabId !== null) {
+      setStatusNote('Restoring previous page (scroll, video timestamp, drafts)…');
+      await humanDelay();
+      await restoreTabSnapshot(targetTabId, savedSnapshot);
+    }
+
+    if (!failed) {
+      setReplayResult(
+        abortRef.current
+          ? { ok: false, msg: 'Replay aborted.' }
+          : {
+              ok: true,
+              msg: savedSnapshot
+                ? `Sent via ${app.label} and restored your previous page.`
+                : `Sent via ${app.label} (${steps.length} steps).`,
+            }
+      );
+    }
+    setIsReplaying(false);
+    setActiveStepIndex(null);
+  };
+
+  const handleQuickUpload = async () => {
+    if (isReplaying || !uploadPath.trim()) return;
+    const step: WorkflowStep = {
+      action: 'upload',
+      selector: 'input[type="file"]',
+      targetText: uploadTarget.trim() || undefined,
+      filePath: uploadPath.trim(),
+      value: uploadPath.trim(),
+      label: uploadTarget.trim() ? `Upload to ${uploadTarget.trim()}` : 'Upload file',
+    };
+    setQuickSteps([step]);
+    setSelectedId(QUICK_ID);
+    abortRef.current = false;
+    setIsReplaying(true);
+    setReplayResult(null);
+    setStepStatuses(['running']);
+    setActiveStepIndex(0);
+    try {
+      const res = await sendStepWithRetry(step, false, () => abortRef.current, 10000);
+      if (!res.ok) {
+        setStatusAt(0, 'failed');
+        setReplayResult({ ok: false, msg: `Upload failed: ${res.error ?? res.status}` });
+      } else {
+        setStatusAt(0, 'completed');
+        setReplayResult({ ok: true, msg: `Attached "${uploadPath.trim()}" on active tab.` });
+      }
+    } catch (err) {
+      setStatusAt(0, 'failed');
+      setReplayResult({ ok: false, msg: err instanceof Error ? err.message : 'Upload failed.' });
+    }
+    setIsReplaying(false);
+    setActiveStepIndex(null);
+  };
+
   const handleAbort = () => {
     abortRef.current = true;
     confirmResolverRef.current?.(false);
@@ -338,6 +509,146 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
           <span className="inline-flex items-center gap-1 rounded-full bg-[#ECFDF5] border border-[#A7F3D0] px-2 py-0.5 text-[10px] font-bold text-[#059669]">
             <Zap className="h-3 w-3" /> ₹0 Tokens
           </span>
+        </div>
+
+        <div className="rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] p-2.5 space-y-2">
+          <button
+            type="button"
+            onClick={() => setQuickOpen((v) => !v)}
+            className="w-full flex items-center justify-between text-[11px] font-bold text-[#331E6D] cursor-pointer"
+          >
+            <span>Quick Send Message (Any App • 0 Recordings)</span>
+            <span className="text-[10px] text-[#64748B]">{quickOpen ? 'Hide' : 'Open'}</span>
+          </button>
+          {quickOpen && (
+            <div className="space-y-1.5 pt-1">
+              <select
+                disabled={isReplaying}
+                value={quickApp}
+                onChange={(e) => setQuickApp(e.target.value as MessagingAppId)}
+                className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D]"
+              >
+                {MESSAGING_APPS.map((a) => (
+                  <option key={a.id} value={a.id}>{a.label}</option>
+                ))}
+              </select>
+              <input
+                type="text"
+                disabled={isReplaying}
+                value={quickTo}
+                onChange={(e) => setQuickTo(e.target.value)}
+                placeholder={quickApp === 'gmail' ? 'Recipient email (e.g. xyz@gmail.com)' : 'Recipient name (e.g. Madhu)'}
+                className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D]"
+              />
+              {quickApp === 'gmail' && (
+                <input
+                  type="text"
+                  disabled={isReplaying}
+                  value={quickSubject}
+                  onChange={(e) => setQuickSubject(e.target.value)}
+                  placeholder="Subject (optional)"
+                  className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D]"
+                />
+              )}
+              <textarea
+                rows={3}
+                disabled={isReplaying}
+                value={quickMsg}
+                onChange={(e) => setQuickMsg(e.target.value)}
+                placeholder="Message (supports multiple lines / paragraphs)"
+                className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D] resize-y"
+              />
+              <input
+                type="text"
+                disabled={isReplaying}
+                value={quickFile}
+                onChange={(e) => setQuickFile(e.target.value)}
+                placeholder="Attach local file path (optional, e.g. C:\path\file.pdf)"
+                className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D]"
+              />
+              <div className="flex gap-1 rounded-lg bg-[#F1F5F9] p-0.5 text-[10px] font-semibold">
+                <button
+                  type="button"
+                  disabled={isReplaying}
+                  onClick={() => setRunMode('background')}
+                  className={`flex-1 rounded-md py-1 cursor-pointer transition-all ${
+                    runMode === 'background' ? 'bg-white text-[#331E6D] shadow-xs font-bold' : 'text-[#475569]'
+                  }`}
+                >
+                  Background (Multitask)
+                </button>
+                <button
+                  type="button"
+                  disabled={isReplaying}
+                  onClick={() => setRunMode('current')}
+                  className={`flex-1 rounded-md py-1 cursor-pointer transition-all ${
+                    runMode === 'current' ? 'bg-white text-[#331E6D] shadow-xs font-bold' : 'text-[#475569]'
+                  }`}
+                >
+                  Current Tab
+                </button>
+              </div>
+              {runMode === 'current' && (
+                <label className="flex items-center gap-1.5 text-[10px] text-[#475569] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={isReplaying}
+                    checked={restoreAfter}
+                    onChange={(e) => setRestoreAfter(e.target.checked)}
+                    className="rounded border-[#CBD5E1]"
+                  />
+                  <span>Return &amp; restore previous page (scroll, video time, drafts)</span>
+                </label>
+              )}
+              <button
+                type="button"
+                disabled={isReplaying || !quickTo.trim() || (!quickMsg.trim() && !quickFile.trim())}
+                onClick={handleQuickSend}
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#331E6D] px-3 py-1.5 text-[11px] font-bold text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <Play className="h-3 w-3" /> Send via {MESSAGING_APPS.find((a) => a.id === quickApp)?.label}
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] p-2.5 space-y-2">
+          <button
+            type="button"
+            onClick={() => setUploadOpen((v) => !v)}
+            className="w-full flex items-center justify-between text-[11px] font-bold text-[#331E6D] cursor-pointer"
+          >
+            <span>Quick File Upload (Any Page • 0 Recordings)</span>
+            <span className="text-[10px] text-[#64748B]">{uploadOpen ? 'Hide' : 'Open'}</span>
+          </button>
+          {uploadOpen && (
+            <div className="space-y-1.5 pt-1">
+              <input
+                type="text"
+                disabled={isReplaying}
+                value={uploadTarget}
+                onChange={(e) => setUploadTarget(e.target.value)}
+                placeholder="Target item / assignment label (optional, e.g. Assignment 3)"
+                className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D]"
+              />
+              <input
+                type="text"
+                disabled={isReplaying}
+                value={uploadPath}
+                onChange={(e) => setUploadPath(e.target.value)}
+                placeholder="Local file path (e.g. C:\Users\...\report.pdf)"
+                className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D]"
+              />
+              <button
+                type="button"
+                disabled={isReplaying || !uploadPath.trim()}
+                onClick={handleQuickUpload}
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#331E6D] px-3 py-1.5 text-[11px] font-bold text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <Play className="h-3 w-3" /> Upload File on Active Tab
+              </button>
+            </div>
+          )}
         </div>
 
         <button
@@ -445,23 +756,36 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
         )}
 
         {activeSteps.length > 0 && (() => {
-          let seenRecipient = false;
+          let seenTargetClick = false;
           const customizable = activeSteps
             .map((s, idx) => {
               if (s.action === 'fill' && !isSensitiveStep(s)) {
                 return { idx, kind: 'fill' as const, fieldLabel: s.label || 'Message / Text', defaultVal: s.value ?? '' };
               }
+              if (s.action === 'upload') {
+                return {
+                  idx,
+                  kind: 'upload' as const,
+                  fieldLabel: s.label ? `File Path (${s.label})` : 'File Path (local)',
+                  defaultVal: s.filePath ?? s.value ?? '',
+                };
+              }
+              const isMessagingUrl = Boolean(s.url && /\/(messaging|messages|chat|dm)/i.test(s.url));
+              const isPortalUrl = Boolean(s.url && /(lms|moodle|classroom|portal|assignment|course|submit)/i.test(s.url));
               if (
-                !seenRecipient &&
                 s.action === 'click' &&
                 !isHighStakesStep(s) &&
-                s.url &&
-                /\/(messaging|messages|chat|dm)/i.test(s.url) &&
                 s.target?.role !== 'textbox' &&
-                !/write a message|type a message|send|messaging|messages|close|attach|emoji/i.test((s.label || '').trim())
+                !/write a message|type a message|send|messaging|messages|close|attach|emoji/i.test((s.label || '').trim()) &&
+                (Boolean(s.targetText) || (!seenTargetClick && (isMessagingUrl || isPortalUrl)))
               ) {
-                seenRecipient = true;
-                return { idx, kind: 'click' as const, fieldLabel: 'Recipient / User', defaultVal: s.label || s.target?.text || '' };
+                seenTargetClick = true;
+                return {
+                  idx,
+                  kind: 'click' as const,
+                  fieldLabel: isMessagingUrl ? 'Recipient / User' : 'Target Item / Assignment',
+                  defaultVal: s.targetText || s.label || s.target?.text || '',
+                };
               }
               return null;
             })
@@ -469,7 +793,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
 
           return (
             <div className="space-y-2">
-              {customizable.length > 0 && (
+              {selectedId !== QUICK_ID && customizable.length > 0 && (
                 <div className="rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] p-2.5 space-y-2">
                   <div className="text-[10px] font-bold uppercase tracking-wider text-[#331E6D]">
                     Customize Before Replay
@@ -477,16 +801,33 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
                   {customizable.map((item) => (
                     <label key={`ov-${item.idx}`} className="block space-y-0.5">
                       <span className="text-[10px] font-semibold text-[#475569]">{item.fieldLabel}</span>
-                      <input
-                        type="text"
-                        disabled={isReplaying}
-                        value={stepOverrides[item.idx] ?? item.defaultVal}
-                        onChange={(e) =>
-                          setStepOverrides((prev) => ({ ...prev, [item.idx]: e.target.value }))
-                        }
-                        placeholder={item.kind === 'fill' ? 'Enter text to type…' : 'Enter user / chat name…'}
-                        className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D] disabled:opacity-60"
-                      />
+                      {item.kind === 'fill' ? (
+                        <textarea
+                          rows={2}
+                          disabled={isReplaying}
+                          value={stepOverrides[item.idx] ?? item.defaultVal}
+                          onChange={(e) =>
+                            setStepOverrides((prev) => ({ ...prev, [item.idx]: e.target.value }))
+                          }
+                          placeholder="Enter text / paragraph to type…"
+                          className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D] disabled:opacity-60 resize-y"
+                        />
+                      ) : (
+                        <input
+                          type="text"
+                          disabled={isReplaying}
+                          value={stepOverrides[item.idx] ?? item.defaultVal}
+                          onChange={(e) =>
+                            setStepOverrides((prev) => ({ ...prev, [item.idx]: e.target.value }))
+                          }
+                          placeholder={
+                            item.kind === 'upload'
+                              ? 'Enter local file path, e.g. C:\\path\\to\\file.pdf'
+                              : 'Enter target item / assignment / user name…'
+                          }
+                          className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D] disabled:opacity-60"
+                        />
+                      )}
                     </label>
                   ))}
                 </div>
