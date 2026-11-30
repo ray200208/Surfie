@@ -29,6 +29,17 @@ export type PandaMessage =
   | { type: 'CAPTURE_SNAPSHOT' }
   | { type: 'RESTORE_SNAPSHOT'; payload: { snapshot: PageSnapshot } }
   | { type: 'ACTIVE_TAB_UPDATED'; payload: { tabId: number; url: string; title: string } }
+  | { type: 'SCHEDULE_TRIGGERED'; payload: { workflowId: string; workflowName: string } }
+  | {
+      type: 'SCHEDULE_PROGRESS';
+      payload: {
+        workflowName: string;
+        steps: WorkflowStep[];
+        statuses: ('pending' | 'running' | 'awaiting' | 'completed' | 'failed' | 'skipped')[];
+        activeStepIndex: number | null;
+        result?: { ok: boolean; msg: string } | null;
+      };
+    }
   | { type: 'ROUTE_TO_ACTIVE_TAB'; payload: Exclude<PandaMessage, { type: 'ROUTE_TO_ACTIVE_TAB' }> };
 
 export interface PandaResponseMap {

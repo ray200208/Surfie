@@ -117,3 +117,12 @@ export async function deleteWorkflowRecipe(id: string): Promise<WorkflowRecipe[]
   }
   return nextWorkflows;
 }
+
+export async function saveAllWorkflowRecipes(workflows: WorkflowRecipe[]): Promise<WorkflowRecipe[]> {
+  const current = await getVaultState();
+  const next: PandaStorageSchema = { ...current, workflows };
+  if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+    await chrome.storage.local.set({ [STORAGE_KEY]: next });
+  }
+  return workflows;
+}
