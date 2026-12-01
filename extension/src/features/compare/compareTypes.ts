@@ -2,9 +2,19 @@ export type CompareCategory = 'product' | 'service' | 'travel' | 'general';
 
 export type BillingCycle = 'one_time' | 'monthly' | 'quarterly' | 'annual';
 
+export type ComparePriority = 'balanced' | 'best_specs' | 'lowest_cost' | 'fewest_traps';
+
 export type CompareFlowStep = 'input' | 'clarify' | 'sites' | 'scanning' | 'whiteboard';
 
-export type CompareEntryMode = 'ask' | 'tabs';
+export type CompareEntryMode = 'ask' | 'tabs' | 'history';
+
+export interface ScoreBreakdown {
+  overall: number;
+  value: number;
+  specs: number;
+  fit: number;
+  trust: number;
+}
 
 export interface ClarifyingQuestion {
   id: string;
@@ -97,6 +107,12 @@ export interface WhiteboardOption {
   darkPatterns: DarkPatternFlag[];
   sourceSelector: string;
   badge: string;
+  scores?: ScoreBreakdown;
+  verdictNote?: string;
+  dealbreakerFlags?: string[];
+  specScore?: number;
+  fitScore?: number;
+  policyScore?: number;
 }
 
 export interface RecommendedDecision {
@@ -116,6 +132,8 @@ export interface CompareSessionState {
   answers: Record<string, string>;
   options: WhiteboardOption[];
   recommendation: RecommendedDecision;
+  priority?: ComparePriority;
+  criteriaKeys?: string[];
   quarantinedInjections: QuarantinedInjection[];
   openedTabIds: number[];
   poweredBy: string;
@@ -127,4 +145,9 @@ export interface BackendHealth {
   online: boolean;
   geminiConfigured: boolean;
   fastModel?: string;
+  fallbackModels?: string[];
+  liveOk?: boolean;
+  activeModel?: string;
+  latencyMs?: number;
+  error?: string;
 }

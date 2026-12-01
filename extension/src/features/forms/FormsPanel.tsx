@@ -8,6 +8,7 @@ import FocusEntry from './focus/FocusEntry';
 
 interface FormsPanelProps {
   onLayerChange: (layer: ExecutionLayer) => void;
+  isActive?: boolean;
 }
 
 type PersonaId = 'college' | 'personal';
@@ -24,7 +25,7 @@ function isFileExclusion(reason: string): boolean {
   return reason.toLowerCase().includes('file upload');
 }
 
-export const FormsPanel: React.FC<FormsPanelProps> = ({ onLayerChange }) => {
+export const FormsPanel: React.FC<FormsPanelProps> = ({ onLayerChange, isActive = true }) => {
   const [personas, setPersonas] = useState<PersonaProfile[]>([]);
   const [activePersonaId, setLocalPersonaId] = useState<PersonaId>('college');
   const [scanResult, setScanResult] = useState<FocusScanPageResponse | null>(null);
@@ -186,7 +187,7 @@ export const FormsPanel: React.FC<FormsPanelProps> = ({ onLayerChange }) => {
       </section>
 
       <section aria-label="Focus Mode">
-        <FocusEntry activePersona={activePersona} />
+        <FocusEntry activePersona={activePersona} isActive={isActive} />
       </section>
     </div>
   );

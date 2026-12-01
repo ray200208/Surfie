@@ -13,18 +13,27 @@ import {
   COMPARE_SESSION_STORAGE_KEY,
   loadCompareSession,
   saveCompareSession,
+  saveCompareToHistory,
 } from './apiClient';
-import type { CompareSessionState, WhiteboardOption } from './compareTypes';
+import type { ComparePriority, CompareSessionState, WhiteboardOption } from './compareTypes';
 import { DEMO_SCENARIOS } from './demoScenarios';
 import { RecommendedDecisionCard } from './RecommendedDecisionCard';
 import { closeScannedTabs } from './sitePlanner';
 import { jumpAndHighlightTab } from './tabExtractor';
 import {
   computeRecommendedDecision,
+  extractCriteriaKeys,
   formatMoney,
   recalculateOptionCost,
 } from './trueCostEngine';
 import { WhiteboardCanvas } from './WhiteboardCanvas';
+
+const PRIORITY_OPTIONS: { id: ComparePriority; label: string }[] = [
+  { id: 'balanced', label: 'Balanced' },
+  { id: 'best_specs', label: 'Best Specs' },
+  { id: 'lowest_cost', label: 'Lowest Price' },
+  { id: 'fewest_traps', label: 'Safest' },
+];
 
 export const FullWhiteboardPage: React.FC = () => {
   const [session, setSession] = useState<CompareSessionState | null>(null);
@@ -63,6 +72,7 @@ export const FullWhiteboardPage: React.FC = () => {
   const persist = useCallback(async (next: CompareSessionState) => {
     setSession(next);
     await saveCompareSession(next);
+    await saveCompareToHistory(next);
   }, []);
 
   const handleToggleAddon = async (optionId: string) => {
@@ -70,8 +80,34 @@ export const FullWhiteboardPage: React.FC = () => {
     const recalculated = session.options.map((opt) =>
       opt.id === optionId ? recalculateOptionCost(opt, !opt.addonEnabled) : opt
     );
-    const { options, recommendation } = computeRecommendedDecision(recalculated, session.answers);
-    await persist({ ...session, options, recommendation, updatedAt: new Date().toISOString() });
+    const { options, recommendation, priorityUsed } = computeRecommendedDecision(
+      recalculated,
+      session.answers,
+      session.priority
+    );
+    await persist({
+      ...session,
+      options,
+      recommendation,
+      priority: priorityUsed,
+      updatedAt: new Date().toISOString(),
+    });
+  };
+
+  const handlePriorityChange = async (nextPriority: ComparePriority) => {
+    if (!session) return;
+    const { options, recommendation, priorityUsed } = computeRecommendedDecision(
+      session.options,
+      session.answers,
+      nextPriority
+    );
+    await persist({
+      ...session,
+      options,
+      recommendation,
+      priority: priorityUsed,
+      updatedAt: new Date().toISOString(),
+    });
   };
 
   const handleJump = async (
@@ -105,6 +141,16 @@ export const FullWhiteboardPage: React.FC = () => {
     [session, selectedOptionId, winnerOption]
   );
 
+  const criteriaKeys = useMemo(
+    () =>
+      session
+        ? session.criteriaKeys?.length
+          ? session.criteriaKeys.slice(0, 4)
+          : extractCriteriaKeys(session.options).slice(0, 4)
+        : [],
+    [session]
+  );
+
   if (!session) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#F8F9FC] text-sm font-semibold text-[#475569]">
@@ -135,6 +181,24 @@ export const FullWhiteboardPage: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-xl bg-[#F1F5F9] p-1 text-xs font-semibold">
+            {PRIORITY_OPTIONS.map((p) => {
+              const active = (session.priority || 'balanced') === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => void handlePriorityChange(p.id)}
+                  className={`rounded-lg px-2.5 py-1 cursor-pointer ${
+                    active ? 'bg-white text-[#331E6D] shadow-xs font-bold' : 'text-[#64748B]'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              );
+            })}
+          </div>
+
           <div className="inline-flex rounded-xl bg-[#F1F5F9] p-1 text-xs font-semibold">
             <button
               type="button"
@@ -202,26 +266,52 @@ export const FullWhiteboardPage: React.FC = () => {
                 <thead>
                   <tr className="border-b border-[#E2E8F0] text-[#64748B]">
                     <th className="py-2.5 pr-4 font-bold">Option</th>
+                    <th className="py-2.5 pr-4 font-bold">Match Score</th>
                     <th className="py-2.5 pr-4 font-bold">True Total</th>
-                    <th className="py-2.5 pr-4 font-bold">Base / Fees</th>
-                    <th className="py-2.5 pr-4 font-bold">Policy / Contract</th>
-                    <th className="py-2.5 font-bold">Dark Patterns</th>
+                    <th className="py-2.5 pr-4 font-bold">Rating</th>
+                    {criteriaKeys.map((key) => (
+                      <th key={key} className="py-2.5 pr-4 font-bold">
+                        {key}
+                      </th>
+                    ))}
+                    <th className="py-2.5 pr-4 font-bold">Policy</th>
+                    <th className="py-2.5 font-bold">Warnings &amp; Conflicts</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E2E8F0]">
                   {session.options.map((opt) => {
                     const isWinner = opt.id === session.recommendation.winnerId;
+                    const hasConflict = (opt.dealbreakerFlags?.length ?? 0) > 0;
                     return (
                       <tr
                         key={opt.id}
                         onClick={() => setSelectedOptionId(opt.id)}
                         className={`cursor-pointer hover:bg-[#F8F9FC] ${
-                          isWinner ? 'bg-[#ECFDF5]/40' : ''
+                          isWinner ? 'bg-[#ECFDF5]/40' : hasConflict ? 'bg-[#FEF2F2]/40' : ''
                         }`}
                       >
                         <td className="py-3 pr-4">
                           <div className="font-extrabold text-[#1E1B4B]">{opt.name}</div>
                           <div className="font-mono text-[10px] text-[#64748B]">{opt.domain}</div>
+                          {opt.verdictNote && (
+                            <div className="text-[10px] text-[#475569] mt-0.5 max-w-[200px]">
+                              {opt.verdictNote}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 pr-4">
+                          {opt.scores ? (
+                            <div>
+                              <span className="inline-flex rounded-md bg-[#F3F0FF] px-2 py-0.5 font-extrabold text-[#331E6D]">
+                                {opt.scores.overall}/100
+                              </span>
+                              <div className="mt-1 text-[10px] text-[#64748B]">
+                                V:{opt.scores.value} • S:{opt.scores.specs} • F:{opt.scores.fit} • T:{opt.scores.trust}
+                              </div>
+                            </div>
+                          ) : (
+                            <span className="text-[#94A3B8]">—</span>
+                          )}
                         </td>
                         <td className="py-3 pr-4 font-extrabold text-[#331E6D]">
                           {formatMoney(opt.totalCost, opt.currency)}
@@ -232,12 +322,15 @@ export const FullWhiteboardPage: React.FC = () => {
                           )}
                         </td>
                         <td className="py-3 pr-4 text-[#475569]">
-                          Base: {formatMoney(opt.basePrice, opt.currency)}
-                          {opt.setupFee > 0 && <div>Setup: {formatMoney(opt.setupFee, opt.currency)}</div>}
-                          {opt.lateOrShippingFee > 0 && (
-                            <div>Extra fee: {formatMoney(opt.lateOrShippingFee, opt.currency)}</div>
-                          )}
+                          {opt.rating || <span className="text-[#94A3B8]">Not stated</span>}
                         </td>
+                        {criteriaKeys.map((key) => (
+                          <td key={key} className="py-3 pr-4 text-[#1E1B4B]">
+                            {opt.specs?.[key] || (
+                              <span className="text-[#94A3B8]">Not stated</span>
+                            )}
+                          </td>
+                        ))}
                         <td className="py-3 pr-4">
                           {opt.contractOrPolicy || (
                             <span className="italic font-semibold text-[#D97706]">
@@ -245,16 +338,21 @@ export const FullWhiteboardPage: React.FC = () => {
                             </span>
                           )}
                         </td>
-                        <td className="py-3">
-                          {opt.darkPatterns.length === 0 ? (
+                        <td className="py-3 space-y-1">
+                          {hasConflict && (
+                            <div className="inline-flex items-center gap-1 rounded-full bg-[#FEF2F2] px-2 py-0.5 text-[10px] font-bold text-[#DC2626]">
+                              <ShieldAlert className="h-3 w-3" /> {opt.dealbreakerFlags![0]}
+                            </div>
+                          )}
+                          {opt.darkPatterns.length === 0 && !hasConflict ? (
                             <span className="inline-flex items-center gap-1 rounded-full bg-[#ECFDF5] px-2 py-0.5 text-[10px] font-bold text-[#059669]">
                               <CheckCircle2 className="h-3 w-3" /> Clean
                             </span>
-                          ) : (
+                          ) : opt.darkPatterns.length > 0 ? (
                             <span className="inline-flex items-center gap-1 rounded-full bg-[#FFFBEB] px-2 py-0.5 text-[10px] font-bold text-[#D97706]">
                               <AlertTriangle className="h-3 w-3" /> {opt.darkPatterns.length} Warning(s)
                             </span>
-                          )}
+                          ) : null}
                         </td>
                       </tr>
                     );

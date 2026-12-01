@@ -123,6 +123,34 @@ function extractPageSnapshotInTab(): InjectedPageSnapshot {
     const parsed = Number(metaPrice.replace(/,/g, ''));
     if (Number.isFinite(parsed) && parsed > 0) structuredPrice = parsed;
   }
+  const metaDescription = document.querySelector('meta[name="description"]')?.getAttribute('content')?.trim();
+  if (metaDescription) {
+    jsonLdEntries.push(`Description: ${metaDescription.slice(0, 260)}`);
+  }
+
+  // Extract structured specs from DOM spec tables and definition lists (0 tokens)
+  const specRows = Array.from(document.querySelectorAll('table tr')).slice(0, 40);
+  for (const row of specRows) {
+    if (Object.keys(specs).length >= 8) break;
+    const cells = row.querySelectorAll('th, td');
+    if (cells.length !== 2) continue;
+    const k = (cells[0].textContent || '').replace(/\s+/g, ' ').trim();
+    const v = (cells[1].textContent || '').replace(/\s+/g, ' ').trim();
+    if (k && v && k.length < 36 && v.length < 80 && !(k in specs)) {
+      specs[k] = v;
+    }
+  }
+  const dtEls = Array.from(document.querySelectorAll('dl dt')).slice(0, 20);
+  for (const dt of dtEls) {
+    if (Object.keys(specs).length >= 8) break;
+    const dd = dt.nextElementSibling;
+    if (!dd || dd.tagName.toLowerCase() !== 'dd') continue;
+    const k = (dt.textContent || '').replace(/\s+/g, ' ').trim();
+    const v = (dd.textContent || '').replace(/\s+/g, ' ').trim();
+    if (k && v && k.length < 36 && v.length < 80 && !(k in specs)) {
+      specs[k] = v;
+    }
+  }
 
   // 2. Indirect Prompt-Injection Quarantine Scanner (0 tokens)
   const injectionRegex =
@@ -196,9 +224,19 @@ function extractPageSnapshotInTab(): InjectedPageSnapshot {
     if (detectedPrices.length >= 8) break;
   }
 
-  // Extract clean visible text (stripped of quarantined injection lines)
-  const rawBody = (document.body?.innerText || '').replace(/\s+/g, ' ').trim();
-  const sanitizedText = rawBody.replace(injectionRegex, '[QUARANTINED]').slice(0, 1800);
+  // Extract clean visible text from primary content region (skipping nav/header/footer noise)
+  const contentRoot =
+    document.querySelector('main, article, [role="main"]') || document.body;
+  let rawBody = '';
+  if (contentRoot) {
+    const clone = contentRoot.cloneNode(true) as Element;
+    clone.querySelectorAll('nav, header, footer, script, style, noscript').forEach((el) => el.remove());
+    rawBody = (clone.textContent || '').replace(/\s+/g, ' ').trim();
+  }
+  if (!rawBody) {
+    rawBody = (document.body?.innerText || '').replace(/\s+/g, ' ').trim();
+  }
+  const sanitizedText = rawBody.replace(injectionRegex, '[QUARANTINED]').slice(0, 3800);
 
   // 4. Deterministic Dark-Pattern Scanner (0 tokens)
   const darkPatterns: DarkPatternFlag[] = [];

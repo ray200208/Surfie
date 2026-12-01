@@ -11,6 +11,7 @@ import type { FocusForm } from './types';
 
 interface FocusEntryProps {
   activePersona?: PersonaProfile;
+  isActive?: boolean;
 }
 
 type CompletionState = {
@@ -21,7 +22,7 @@ type CompletionState = {
 
 const EMPTY_FORM: FocusForm = { id: 'empty', title: '', fields: [], groups: [] };
 
-export default function FocusEntry({ activePersona }: FocusEntryProps) {
+export default function FocusEntry({ activePersona, isActive = true }: FocusEntryProps) {
   const [fillingPersona, setFillingPersona] = useState(activePersona);
   const [view, setView] = useState<'entry' | 'focus' | 'done'>('entry');
   const [activeForm, setActiveForm] = useState<FocusForm | null>(null);
@@ -119,6 +120,7 @@ export default function FocusEntry({ activePersona }: FocusEntryProps) {
         </p>
         <FocusPanel
           form={activeForm}
+          isActive={isActive}
           onFormChange={setActiveForm}
           onActiveFieldsChange={setActiveFieldIds}
           onExit={leaveFocus}

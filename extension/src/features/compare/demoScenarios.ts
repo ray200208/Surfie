@@ -1,5 +1,9 @@
 import type { CompareSessionState, WhiteboardOption } from './compareTypes';
-import { computeRecommendedDecision, recalculateOptionCost } from './trueCostEngine';
+import {
+  computeRecommendedDecision,
+  extractCriteriaKeys,
+  recalculateOptionCost,
+} from './trueCostEngine';
 
 export interface DemoScenarioPreset {
   key: 'product-headphones' | 'service-broadband' | 'travel-goa';
@@ -17,7 +21,7 @@ function finalizeDemoSession(
   quarantinedInjections: CompareSessionState['quarantinedInjections']
 ): CompareSessionState {
   const computed = rawOptions.map((opt) => recalculateOptionCost(opt, opt.addonEnabled));
-  const { options, recommendation } = computeRecommendedDecision(computed, answers);
+  const { options, recommendation, priorityUsed } = computeRecommendedDecision(computed, answers);
   return {
     id,
     prompt,
@@ -26,6 +30,8 @@ function finalizeDemoSession(
     answers,
     options,
     recommendation,
+    priority: priorityUsed,
+    criteriaKeys: extractCriteriaKeys(options),
     quarantinedInjections,
     openedTabIds: [],
     poweredBy: 'Demo Preset (0 Tokens)',
@@ -88,6 +94,10 @@ export const DEMO_SCENARIOS: DemoScenarioPreset[] = [
           ],
           sourceSelector: '#corePrice_feature_div',
           badge: 'Candidate',
+          specScore: 84,
+          fitScore: 90,
+          policyScore: 76,
+          verdictNote: 'Lightest 192g build for 6h+ coding; strip the pre-ticked cover to save ₹1,299.',
         },
         {
           id: 'soundcore-space',
@@ -119,6 +129,10 @@ export const DEMO_SCENARIOS: DemoScenarioPreset[] = [
           darkPatterns: [],
           sourceSelector: '.Nx9bqj',
           badge: 'Candidate',
+          specScore: 88,
+          fitScore: 86,
+          policyScore: 92,
+          verdictNote: 'Top-rated ANC with LDAC and zero warranty traps at a clean ₹9,098 all-in.',
         },
         {
           id: 'jbl-770nc',
@@ -159,6 +173,10 @@ export const DEMO_SCENARIOS: DemoScenarioPreset[] = [
           ],
           sourceSelector: '.amount',
           badge: 'Candidate',
+          specScore: 76,
+          fitScore: 70,
+          policyScore: 62,
+          verdictNote: 'Lowest base price, but pre-ticked ZipCare and ₹199 checkout delivery fee inflate cost.',
         },
       ],
       [
@@ -217,6 +235,10 @@ export const DEMO_SCENARIOS: DemoScenarioPreset[] = [
           darkPatterns: [],
           sourceSelector: '#airwave-annual-price',
           badge: 'Candidate',
+          specScore: 92,
+          fitScore: 90,
+          policyScore: 92,
+          verdictNote: 'Symmetrical 200 Mbps with Wi-Fi 6 router included and zero setup fees.',
         },
         {
           id: 'fiberfast-200',
@@ -265,6 +287,10 @@ export const DEMO_SCENARIOS: DemoScenarioPreset[] = [
           ],
           sourceSelector: '#ff-base-price',
           badge: 'Candidate',
+          specScore: 78,
+          fitScore: 68,
+          policyScore: 48,
+          verdictNote: 'Headline ₹799/mo hides ₹1,000 setup, 12-month lock-in, and pre-ticked ₹99/mo router.',
         },
         {
           id: 'metronet-200',
@@ -305,6 +331,10 @@ export const DEMO_SCENARIOS: DemoScenarioPreset[] = [
           ],
           sourceSelector: '#mn-price',
           badge: 'Candidate',
+          specScore: 74,
+          fitScore: 72,
+          policyScore: 65,
+          verdictNote: 'Flexible 3-month cycle, but ₹750 activation fee appears late at checkout.',
         },
       ],
       [
@@ -363,6 +393,10 @@ export const DEMO_SCENARIOS: DemoScenarioPreset[] = [
           darkPatterns: [],
           sourceSelector: '.trip-total',
           badge: 'Candidate',
+          specScore: 88,
+          fitScore: 92,
+          policyScore: 94,
+          verdictNote: 'Direct flight, 15 kg baggage, breakfast & free 48h hotel cancellation.',
         },
         {
           id: 'budget-combo',
@@ -411,6 +445,10 @@ export const DEMO_SCENARIOS: DemoScenarioPreset[] = [
           ],
           sourceSelector: '.fare-summary',
           badge: 'Candidate',
+          specScore: 58,
+          fitScore: 52,
+          policyScore: 38,
+          verdictNote: '1-stop flight without check-in baggage and strictly non-refundable fare.',
         },
         {
           id: 'resort-express',
@@ -442,6 +480,10 @@ export const DEMO_SCENARIOS: DemoScenarioPreset[] = [
           darkPatterns: [],
           sourceSelector: '.bui-price-display__value',
           badge: 'Candidate',
+          specScore: 94,
+          fitScore: 85,
+          policyScore: 86,
+          verdictNote: 'Highest-rated 4.7★ beachfront resort with direct morning flight.',
         },
       ],
       []

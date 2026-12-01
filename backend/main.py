@@ -50,20 +50,33 @@ def _parse_priority_from_answers(answers: dict[str, str]) -> str:
     joined = " ".join(answers.values()).lower()
     if "trap" in joined or "hidden" in joined or "safe" in joined:
         return "fewest_traps"
-    if "spec" in joined or "quality" in joined or "comfort" in joined or "speed" in joined or "feature" in joined:
+    if (
+        "spec" in joined
+        or "quality" in joined
+        or "comfort" in joined
+        or "speed" in joined
+        or "feature" in joined
+        or "rating" in joined
+    ):
         return "best_specs"
-    return "lowest_cost"
+    if "cheap" in joined or "lowest" in joined or "budget" in joined or "cost" in joined or "price" in joined:
+        return "lowest_cost"
+    return "balanced"
 
 
 @app.get("/health")
-def health() -> dict[str, Any]:
-    return {
+def health(probe: bool = False) -> dict[str, Any]:
+    payload: dict[str, Any] = {
         "status": "ok",
         "geminiConfigured": gemini_service.is_gemini_configured(),
         "keyMode": gemini_service.get_key_mode(),
         "fastModel": gemini_service.FAST_MODEL,
         "proModel": gemini_service.PRO_MODEL,
+        "fallbackModels": gemini_service.get_model_chain(),
     }
+    if probe and gemini_service.is_gemini_configured():
+        payload.update(gemini_service.probe_gemini_live())
+    return payload
 
 
 @app.post("/api/compare/clarify", response_model=ClarifyResponse)
@@ -96,11 +109,16 @@ def analyze_compare(req: AnalyzeRequest) -> AnalyzeResponse:
             detail="GEMINI_API_KEY not configured on backend; client fallback active.",
         )
     started = time.perf_counter()
+    used_model = gemini_service.FAST_MODEL
     try:
-        normalized_goal, extracted_list = gemini_service.extract_options_from_tabs(req)
+        extraction_result = gemini_service.extract_options_from_tabs(req)
+        if len(extraction_result) == 3:
+            normalized_goal, extracted_list, used_model = extraction_result
+        else:
+            normalized_goal, extracted_list = extraction_result
         elapsed = time.perf_counter() - started
         print(
-            f"[PandaPilot] /api/compare/analyze ok in {elapsed:.2f}s (model={gemini_service.FAST_MODEL})",
+            f"[PandaPilot] /api/compare/analyze ok in {elapsed:.2f}s (model={used_model})",
             flush=True,
         )
     except Exception as exc:
@@ -154,16 +172,33 @@ def analyze_compare(req: AnalyzeRequest) -> AnalyzeResponse:
             "dark_patterns": [dp.model_dump() for dp in tab.dark_patterns],
             "source_selector": tab.price_selector,
             "badge": "Candidate",
+            "spec_score": raw.get("spec_score", 65),
+            "fit_score": raw.get("fit_score", 65),
+            "policy_score": raw.get("policy_score", 80),
+            "verdict_note": raw.get("verdict_note") or "",
+            "dealbreaker_flags": raw.get("dealbreaker_flags") or [],
         }
         options_as_dicts.append(opt_dict)
 
     priority = _parse_priority_from_answers(req.answers)
     max_budget = _parse_budget_from_answers(req.answers)
-    rec = rank_options(options_as_dicts, priority=priority, max_budget=max_budget)
+    rec = rank_options(options_as_dicts, priority=priority, max_budget=max_budget, answers=req.answers)
+
+    criteria_keys: list[str] = []
+    for opt in options_as_dicts:
+        for k in (opt.get("specs") or {}).keys():
+            if k not in criteria_keys:
+                criteria_keys.append(k)
+            if len(criteria_keys) >= 5:
+                break
+        if len(criteria_keys) >= 5:
+            break
 
     for opt in options_as_dicts:
         if opt["id"] == rec["winner_id"]:
             opt["badge"] = "Recommended Winner"
+        elif len(opt.get("dealbreaker_flags") or []) > 0:
+            opt["badge"] = "Preference Conflict"
         elif len(opt["dark_patterns"]) > 0:
             opt["badge"] = "Fee Trap"
         elif opt["id"] == rec["runner_up_id"]:
@@ -174,6 +209,8 @@ def analyze_compare(req: AnalyzeRequest) -> AnalyzeResponse:
         normalized_goal=normalized_goal or req.prompt,
         options=[NormalizedOption.model_validate(o) for o in options_as_dicts],
         recommendation=RecommendedDecision.model_validate(rec),
-        powered_by=f"FastAPI + {gemini_service.FAST_MODEL}",
+        priority_used=priority,
+        criteria_keys=criteria_keys,
+        powered_by=f"FastAPI + {used_model}",
         execution_layer="LAYER_C_DOM",
     )

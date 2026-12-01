@@ -7,6 +7,15 @@ from pydantic import BaseModel, Field
 
 CompareCategory = Literal["product", "service", "travel", "general"]
 BillingCycle = Literal["one_time", "monthly", "quarterly", "annual"]
+ComparePriority = Literal["balanced", "best_specs", "lowest_cost", "fewest_traps"]
+
+
+class ScoreBreakdown(BaseModel):
+    overall: int = 50
+    value: int = 50
+    specs: int = 50
+    fit: int = 50
+    trust: int = 80
 
 
 class ClarifyingQuestion(BaseModel):
@@ -96,6 +105,9 @@ class NormalizedOption(BaseModel):
     dark_patterns: list[DarkPatternInput] = Field(default_factory=list)
     source_selector: str = ""
     badge: str = "Candidate"
+    scores: ScoreBreakdown = Field(default_factory=ScoreBreakdown)
+    verdict_note: str = ""
+    dealbreaker_flags: list[str] = Field(default_factory=list)
 
 
 class RecommendedDecision(BaseModel):
@@ -112,5 +124,7 @@ class AnalyzeResponse(BaseModel):
     normalized_goal: str
     options: list[NormalizedOption]
     recommendation: RecommendedDecision
+    priority_used: ComparePriority = "balanced"
+    criteria_keys: list[str] = Field(default_factory=list)
     powered_by: str = "FastAPI + Gemini Flash"
     execution_layer: str = "LAYER_C_DOM"

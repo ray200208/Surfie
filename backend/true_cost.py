@@ -1,8 +1,94 @@
-"""Deterministic true-cost normalization and ranking (zero LLM math)."""
+"""Deterministic true-cost normalization and multi-criteria ranking (zero LLM math)."""
 
 from __future__ import annotations
 
+import re
 from typing import Any
+
+PRIORITY_WEIGHTS: dict[str, tuple[float, float, float, float]] = {
+    "balanced": (0.30, 0.30, 0.25, 0.15),
+    "best_specs": (0.15, 0.45, 0.30, 0.10),
+    "lowest_cost": (0.55, 0.15, 0.15, 0.15),
+    "fewest_traps": (0.20, 0.20, 0.15, 0.45),
+}
+
+
+def _clamp(value: float, low: int = 5, high: int = 100) -> int:
+    return max(low, min(high, int(round(value))))
+
+
+def _parse_numeric_rating(rating: str | None) -> float | None:
+    if not rating:
+        return None
+    match = re.search(r"(\d+(?:\.\d+)?)", str(rating))
+    if not match:
+        return None
+    try:
+        val = float(match.group(1))
+    except ValueError:
+        return None
+    if val <= 0:
+        return None
+    if val <= 5.0:
+        return (val / 5.0) * 100.0
+    if val <= 10.0:
+        return val * 10.0
+    if val <= 100.0:
+        return val
+    return None
+
+
+def _extract_negative_terms(answers: dict[str, str] | None) -> list[str]:
+    if not answers:
+        return []
+    raw_sources = [answers.get("dealbreakers", ""), " ".join(answers.values())]
+    terms: list[str] = []
+    seen: set[str] = set()
+    pattern = re.compile(
+        r"\b(?:no|avoid|without|not|don'?t\s+want|exclude)\s+([a-z0-9][a-z0-9\s-]{1,28})",
+        flags=re.IGNORECASE,
+    )
+    stop_words = {"and", "or", "for", "with", "the", "a", "an", "that", "which", "because", "my", "is", "are", "it"}
+    for src in raw_sources:
+        if not src:
+            continue
+        for match in pattern.finditer(src):
+            phrase = match.group(1).strip().lower()
+            phrase = re.split(r"[,.;/()]|\b(?:because|since|as|if|for)\b", phrase)[0].strip()
+            words = [w for w in phrase.split() if w not in stop_words]
+            if not words:
+                continue
+            cleaned = " ".join(words[:3])
+            if len(cleaned) >= 3 and cleaned not in seen:
+                seen.add(cleaned)
+                terms.append(cleaned)
+    return terms
+
+
+def _detect_dealbreakers(opt: dict[str, Any], answers: dict[str, str] | None) -> list[str]:
+    flags = [str(f).strip() for f in (opt.get("dealbreaker_flags") or []) if str(f).strip()]
+    terms = _extract_negative_terms(answers)
+    if not terms:
+        return flags
+
+    specs_text = " ".join(
+        f"{k} {v}" for k, v in (opt.get("specs") or {}).items() if v is not None
+    )
+    haystack = " ".join(
+        [
+            str(opt.get("name") or ""),
+            specs_text,
+            " ".join(str(p) for p in (opt.get("pros") or [])),
+            str(opt.get("verdict_note") or ""),
+        ]
+    ).lower()
+
+    for term in terms:
+        if re.search(rf"\b{re.escape(term)}\b", haystack):
+            label = f"Conflicts with preference: avoid '{term}'"
+            if not any(term in existing.lower() for existing in flags):
+                flags.append(label)
+    return flags
 
 
 def normalize_option_cost(
@@ -75,10 +161,11 @@ def normalize_option_cost(
 
 def rank_options(
     options: list[dict[str, Any]],
-    priority: str = "lowest_cost",
+    priority: str = "balanced",
     max_budget: float | None = None,
+    answers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Score normalized options deterministically against cost, traps, and budget."""
+    """Score normalized options deterministically across value, specs, fit, and trust."""
     if not options:
         return {
             "winner_id": "",
@@ -89,51 +176,118 @@ def rank_options(
             "savings_summary": "0",
         }
 
+    weights = PRIORITY_WEIGHTS.get(priority, PRIORITY_WEIGHTS["balanced"])
     priced = [o for o in options if o.get("total_cost") is not None]
     min_cost = min((o["total_cost"] for o in priced), default=0)
+    max_cost = max((o["total_cost"] for o in priced), default=min_cost)
 
-    def score_option(opt: dict[str, Any]) -> tuple[float, float]:
+    for opt in options:
         total = opt.get("total_cost")
-        traps = len(opt.get("dark_patterns") or [])
-        has_rating = 1 if opt.get("rating") else 0
-
         if total is None:
-            return (10_000_000.0 + traps * 5000.0, 0.0)
-
-        penalty = 0.0
-        if max_budget is not None and total > max_budget:
-            penalty += (total - max_budget) * 2.5
-
-        if priority == "fewest_traps":
-            penalty += traps * 5000.0
-        elif priority == "best_specs":
-            penalty += traps * 750.0 - has_rating * 600.0 - len(opt.get("pros") or []) * 300.0
+            value_raw = 50.0
+        elif len(priced) == 1 or max_cost == min_cost:
+            value_raw = 85.0
         else:
-            penalty += traps * 1200.0
+            ratio = (total - min_cost) / max(1.0, float(max_cost - min_cost))
+            value_raw = 95.0 - ratio * 50.0
 
-        return (float(total) + penalty, float(total))
+        if max_budget is not None and total is not None:
+            if total <= max_budget:
+                value_raw += 5.0
+            else:
+                overshoot_ratio = (total - max_budget) / max(1.0, float(max_budget))
+                value_raw -= min(35.0, overshoot_ratio * 60.0)
+        value_score = _clamp(value_raw)
 
-    sorted_opts = sorted(options, key=score_option)
+        base_spec_score = float(opt.get("spec_score") if opt.get("spec_score") is not None else 65)
+        rating_score = _parse_numeric_rating(opt.get("rating"))
+        non_null_specs = sum(1 for v in (opt.get("specs") or {}).values() if v)
+        if rating_score is not None:
+            specs_raw = 0.60 * base_spec_score + 0.40 * rating_score
+        else:
+            specs_raw = base_spec_score
+        if non_null_specs >= 3:
+            specs_raw += 5.0
+        specs_score = _clamp(specs_raw)
+
+        dealbreakers = _detect_dealbreakers(opt, answers)
+        opt["dealbreaker_flags"] = dealbreakers
+        base_fit_score = float(opt.get("fit_score") if opt.get("fit_score") is not None else 65)
+        fit_score = _clamp(base_fit_score - 25.0 * len(dealbreakers))
+
+        base_policy_score = float(opt.get("policy_score") if opt.get("policy_score") is not None else 85)
+        traps = opt.get("dark_patterns") or []
+        amber_count = sum(1 for dp in traps if (dp.get("severity") or "amber") != "crimson")
+        crimson_count = sum(1 for dp in traps if dp.get("severity") == "crimson")
+        trust_score = _clamp(base_policy_score - amber_count * 18.0 - crimson_count * 30.0)
+
+        w_val, w_spec, w_fit, w_trust = weights
+        overall = _clamp(
+            value_score * w_val
+            + specs_score * w_spec
+            + fit_score * w_fit
+            + trust_score * w_trust
+        )
+
+        opt["scores"] = {
+            "overall": overall,
+            "value": value_score,
+            "specs": specs_score,
+            "fit": fit_score,
+            "trust": trust_score,
+        }
+
+    def sort_key(opt: dict[str, Any]) -> tuple[int, int, int, float]:
+        s = opt["scores"]
+        total = opt.get("total_cost")
+        return (
+            -s["overall"],
+            -s["fit"],
+            -s["specs"],
+            float(total) if total is not None else 1_000_000_000.0,
+        )
+
+    sorted_opts = sorted(options, key=sort_key)
     winner = sorted_opts[0]
     runner_up = sorted_opts[1] if len(sorted_opts) > 1 else None
 
     winner_cost = winner.get("total_cost")
     runner_cost = runner_up.get("total_cost") if runner_up else None
+    winner_scores = winner["scores"]
 
-    rationale: list[str] = []
+    rationale: list[str] = [
+        f"Top overall match ({winner_scores['overall']}/100) for {priority.replace('_', ' ')} criteria."
+    ]
+
+    verdict_note = (winner.get("verdict_note") or "").strip()
+    if verdict_note:
+        rationale.append(verdict_note)
+    else:
+        spec_bits = [f"{k}: {v}" for k, v in (winner.get("specs") or {}).items() if v][:2]
+        rating_str = f"Rated {winner['rating']}" if winner.get("rating") else None
+        highlight = " • ".join(bit for bit in [rating_str, *spec_bits] if bit)
+        if highlight:
+            rationale.append(f"Standout profile: {highlight}.")
+
+    has_dealbreaker_input = bool((answers or {}).get("dealbreakers", "").strip())
+    if winner.get("dealbreaker_flags"):
+        rationale.append(f"Note: {winner['dealbreaker_flags'][0]}.")
+    elif has_dealbreaker_input:
+        rationale.append("Matches your personal preferences & dealbreakers with zero conflicts.")
+
     if winner_cost is not None:
         if winner_cost == min_cost:
             rationale.append(f"Lowest normalized true cost at {winner.get('currency', 'INR')} {winner_cost:,}.")
         else:
-            rationale.append(f"Best balance for your priority ({priority.replace('_', ' ')}) at {winner.get('currency', 'INR')} {winner_cost:,}.")
+            rationale.append(f"Normalized true cost: {winner.get('currency', 'INR')} {winner_cost:,} (beats cheaper low-fit/trap options on overall score).")
     else:
-        rationale.append("Selected based on available specs; pricing was not stated on page.")
+        rationale.append("Selected on specs, fit & trust (exact price not stated on page).")
 
     if max_budget is not None and winner_cost is not None:
         if winner_cost <= max_budget:
             rationale.append(f"Fits within your {winner.get('currency', 'INR')} {int(max_budget):,} budget cap.")
         else:
-            rationale.append(f"Closest option to your {winner.get('currency', 'INR')} {int(max_budget):,} budget cap.")
+            rationale.append(f"Closest high-fit option to your {winner.get('currency', 'INR')} {int(max_budget):,} budget cap.")
 
     winner_traps = len(winner.get("dark_patterns") or [])
     if winner_traps == 0:
@@ -141,7 +295,7 @@ def rank_options(
     else:
         rationale.append(f"Flagged {winner_traps} fee/policy item(s) — strip optional add-ons before checkout.")
 
-    savings_summary = "Best overall match"
+    savings_summary = f"Match {winner_scores['overall']}/100"
     if winner_cost is not None and runner_cost is not None and runner_cost > winner_cost:
         diff = runner_cost - winner_cost
         savings_summary = f"Saves {winner.get('currency', 'INR')} {diff:,} vs. {runner_up['name']}"
@@ -153,6 +307,6 @@ def rank_options(
         "runner_up_id": runner_up["id"] if runner_up else None,
         "winner_name": winner["name"],
         "headline": f"Recommended: {winner['name']}",
-        "rationale": rationale,
+        "rationale": rationale[:5],
         "savings_summary": savings_summary,
     }

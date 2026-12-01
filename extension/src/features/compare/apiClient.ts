@@ -2,9 +2,11 @@ import type {
   BackendHealth,
   ClarifyingQuestion,
   CompareCategory,
+  ComparePriority,
   CompareSessionState,
   RawTabExtraction,
   RecommendedDecision,
+  ScoreBreakdown,
   SiteCandidate,
   WhiteboardOption,
 } from './compareTypes';
@@ -12,6 +14,7 @@ import { buildLocalClarifyPlan } from './sitePlanner';
 import { buildLocalOptionsFromExtractions } from './trueCostEngine';
 
 export const COMPARE_SESSION_STORAGE_KEY = 'pandapilot_compare_session_v1';
+export const COMPARE_HISTORY_STORAGE_KEY = 'pandapilot_compare_history_v1';
 export const COMPARE_CONFIG_STORAGE_KEY = 'pandapilot_compare_config_v1';
 export const DEFAULT_BACKEND_URL = 'http://127.0.0.1:8000';
 
@@ -62,6 +65,53 @@ export async function loadCompareSession(): Promise<CompareSessionState | null> 
   }
 }
 
+export async function loadCompareHistory(): Promise<CompareSessionState[]> {
+  if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+    return new Promise((resolve) => {
+      chrome.storage.local.get([COMPARE_HISTORY_STORAGE_KEY], (res) => {
+        const list = res[COMPARE_HISTORY_STORAGE_KEY];
+        resolve(Array.isArray(list) ? (list as CompareSessionState[]) : []);
+      });
+    });
+  }
+  const raw = localStorage.getItem(COMPARE_HISTORY_STORAGE_KEY);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as CompareSessionState[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function writeCompareHistory(items: CompareSessionState[]): Promise<void> {
+  if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+    await chrome.storage.local.set({ [COMPARE_HISTORY_STORAGE_KEY]: items });
+  } else {
+    localStorage.setItem(COMPARE_HISTORY_STORAGE_KEY, JSON.stringify(items));
+  }
+}
+
+export async function saveCompareToHistory(
+  session: CompareSessionState
+): Promise<CompareSessionState[]> {
+  const existing = await loadCompareHistory();
+  const next = [session, ...existing.filter((item) => item.id !== session.id)].slice(0, 20);
+  await writeCompareHistory(next);
+  return next;
+}
+
+export async function deleteCompareHistoryItem(id: string): Promise<CompareSessionState[]> {
+  const existing = await loadCompareHistory();
+  const next = existing.filter((item) => item.id !== id);
+  await writeCompareHistory(next);
+  return next;
+}
+
+export async function clearCompareHistory(): Promise<void> {
+  await writeCompareHistory([]);
+}
+
 export async function checkBackendHealth(baseUrl: string): Promise<BackendHealth> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 2500);
@@ -72,14 +122,56 @@ export async function checkBackendHealth(baseUrl: string): Promise<BackendHealth
       status?: string;
       geminiConfigured?: boolean;
       fastModel?: string;
+      fallbackModels?: string[];
     };
     return {
       online: data.status === 'ok',
       geminiConfigured: Boolean(data.geminiConfigured),
       fastModel: data.fastModel,
+      fallbackModels: data.fallbackModels,
     };
   } catch {
     return { online: false, geminiConfigured: false };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export async function probeBackendGemini(baseUrl: string): Promise<BackendHealth> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await fetch(`${baseUrl}/health?probe=true`, { signal: controller.signal });
+    if (!res.ok) {
+      return { online: false, geminiConfigured: false, liveOk: false, error: `HTTP ${res.status}` };
+    }
+    const data = (await res.json()) as {
+      status?: string;
+      geminiConfigured?: boolean;
+      fastModel?: string;
+      fallbackModels?: string[];
+      liveOk?: boolean;
+      activeModel?: string;
+      latencyMs?: number;
+      error?: string;
+    };
+    return {
+      online: data.status === 'ok',
+      geminiConfigured: Boolean(data.geminiConfigured),
+      fastModel: data.fastModel,
+      fallbackModels: data.fallbackModels,
+      liveOk: data.liveOk,
+      activeModel: data.activeModel,
+      latencyMs: data.latencyMs,
+      error: data.error,
+    };
+  } catch (err) {
+    return {
+      online: false,
+      geminiConfigured: false,
+      liveOk: false,
+      error: err instanceof Error ? err.message : 'Probe failed',
+    };
   } finally {
     window.clearTimeout(timer);
   }
@@ -163,6 +255,8 @@ export interface AnalyzeResult {
   normalizedGoal: string;
   options: WhiteboardOption[];
   recommendation: RecommendedDecision;
+  priorityUsed: ComparePriority;
+  criteriaKeys: string[];
   poweredBy: string;
   executionLayer: 'LAYER_A_STRUCTURED' | 'LAYER_C_DOM';
   fallbackReason?: string;
@@ -217,6 +311,8 @@ export async function requestAnalyze(
       normalized_goal: string;
       powered_by: string;
       execution_layer: 'LAYER_A_STRUCTURED' | 'LAYER_C_DOM';
+      priority_used?: ComparePriority;
+      criteria_keys?: string[];
       options: Array<{
         id: string;
         tab_id: number | null;
@@ -246,6 +342,9 @@ export async function requestAnalyze(
         dark_patterns: RawTabExtraction['darkPatterns'];
         source_selector: string;
         badge: string;
+        scores?: ScoreBreakdown;
+        verdict_note?: string;
+        dealbreaker_flags?: string[];
       }>;
       recommendation: {
         winner_id: string;
@@ -261,6 +360,8 @@ export async function requestAnalyze(
       normalizedGoal: raw.normalized_goal,
       poweredBy: raw.powered_by,
       executionLayer: raw.execution_layer || 'LAYER_C_DOM',
+      priorityUsed: raw.priority_used || 'balanced',
+      criteriaKeys: raw.criteria_keys || [],
       options: raw.options.map((o) => ({
         id: o.id,
         tabId: o.tab_id,
@@ -291,6 +392,12 @@ export async function requestAnalyze(
         darkPatterns: o.dark_patterns,
         sourceSelector: o.source_selector,
         badge: o.badge,
+        scores: o.scores,
+        verdictNote: o.verdict_note,
+        dealbreakerFlags: o.dealbreaker_flags,
+        specScore: o.scores?.specs,
+        fitScore: o.scores?.fit,
+        policyScore: o.scores?.trust,
       })),
       recommendation: {
         winnerId: raw.recommendation.winner_id,
@@ -313,6 +420,8 @@ export async function requestAnalyze(
       normalizedGoal: prompt,
       options: local.options,
       recommendation: local.recommendation,
+      priorityUsed: local.priorityUsed,
+      criteriaKeys: local.criteriaKeys,
       poweredBy: 'Local Deterministic Engine',
       executionLayer: extractions.some((e) => e.jsonLdSummary) ? 'LAYER_A_STRUCTURED' : 'LAYER_C_DOM',
       fallbackReason,

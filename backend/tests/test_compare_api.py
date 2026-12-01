@@ -190,7 +190,7 @@ def test_thinking_config_for_model_generations():
 
     import gemini_service
 
-    cfg_3 = gemini_service._thinking_config("gemini-3.8-flash")
+    cfg_3 = gemini_service._thinking_config("gemini-3.6-flash")
     assert cfg_3.thinking_level == types.ThinkingLevel.LOW
     assert cfg_3.thinking_budget is None
 
@@ -210,6 +210,90 @@ def test_client_http_options(monkeypatch):
     monkeypatch.delenv("GOOGLE_GENAI_USE_VERTEXAI", raising=False)
     client = gemini_service._get_client()
     opts = client._api_client._http_options
-    assert opts.timeout == 55_000
+    assert opts.timeout == 20_000
     assert opts.retry_options is not None
-    assert opts.retry_options.attempts == 2
+    assert opts.retry_options.attempts == 1
+
+
+def test_gemini_model_failover_on_503(monkeypatch):
+    from types import SimpleNamespace
+
+    import gemini_service
+
+    calls: list[str] = []
+
+    class FakeModels:
+        def generate_content(self, model: str, contents: str, config):
+            calls.append(model)
+            if model == "gemini-3.8-flash":
+                raise RuntimeError("503 UNAVAILABLE: high demand")
+            return SimpleNamespace(text='{"ok": true}')
+
+    class FakeClient:
+        models = FakeModels()
+
+    monkeypatch.setattr(gemini_service, "_get_client", lambda force_vertex=False: FakeClient())
+    monkeypatch.setattr(gemini_service, "get_key_mode", lambda: "ai_studio")
+
+    text, used_model = gemini_service._generate_json(
+        contents="ping",
+        config_builder=lambda m: {},
+        models=["gemini-3.8-flash", "gemini-3.6-flash"],
+    )
+    assert text == '{"ok": true}'
+    assert used_model == "gemini-3.6-flash"
+    assert calls == ["gemini-3.8-flash", "gemini-3.6-flash"]
+
+
+def test_multicriteria_and_personal_dealbreaker_ranking():
+    mesh_chair = {
+        "id": "opt-mesh",
+        "name": "ErgoAir Mesh Pro Chair",
+        "currency": "INR",
+        "total_cost": 10999,
+        "specs": {"Material": "Breathable Mesh", "Lumbar": "Fixed", "Warranty": "1 Year"},
+        "rating": "4.0/5",
+        "spec_score": 70,
+        "fit_score": 70,
+        "policy_score": 80,
+        "pros": ["Affordable breathable mesh back"],
+        "dark_patterns": [],
+    }
+    fabric_chair = {
+        "id": "opt-fabric",
+        "name": "Featherlite Velvet Fabric Chair",
+        "currency": "INR",
+        "total_cost": 12499,
+        "specs": {"Material": "Pet-Safe Woven Fabric", "Lumbar": "4D Dynamic", "Warranty": "3 Years"},
+        "rating": "4.7/5",
+        "spec_score": 90,
+        "fit_score": 92,
+        "policy_score": 90,
+        "pros": ["Scratch-resistant woven fabric", "4D lumbar support"],
+        "dark_patterns": [],
+    }
+    answers = {"budget": "Under ₹15,000", "dealbreakers": "No breathable mesh because my pet would damage it"}
+
+    rec_balanced = rank_options([mesh_chair, fabric_chair], priority="balanced", max_budget=15000, answers=answers)
+    assert rec_balanced["winner_id"] == "opt-fabric"
+    assert len(mesh_chair["dealbreaker_flags"]) >= 1
+    assert fabric_chair["scores"]["overall"] > mesh_chair["scores"]["overall"]
+
+    rec_specs = rank_options([mesh_chair, fabric_chair], priority="best_specs", max_budget=15000, answers=answers)
+    assert rec_specs["winner_id"] == "opt-fabric"
+
+    cheap_basic = {
+        "id": "opt-cheap",
+        "name": "Budget Basic Stool",
+        "currency": "INR",
+        "total_cost": 4500,
+        "specs": {"Material": "Plastic", "Lumbar": "None", "Warranty": "6 Months"},
+        "rating": "3.4/5",
+        "spec_score": 45,
+        "fit_score": 50,
+        "policy_score": 70,
+        "pros": ["Very cheap"],
+        "dark_patterns": [],
+    }
+    rec_cost = rank_options([cheap_basic, fabric_chair], priority="lowest_cost", max_budget=15000, answers={})
+    assert rec_cost["winner_id"] == "opt-cheap"

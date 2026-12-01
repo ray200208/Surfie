@@ -95,16 +95,20 @@ const GoalNode: React.FC<NodeProps<Node<GoalNodeData>>> = ({ data }) => {
 const OptionNode: React.FC<NodeProps<Node<OptionNodeData>>> = ({ data }) => {
   const { option, isWinner, onToggleAddon, onJumpToAnchor, onInspectOption } = data;
   const hasTraps = option.darkPatterns.length > 0;
-  const specEntries = Object.entries(option.specs).slice(0, 3);
+  const hasConflict = (option.dealbreakerFlags?.length ?? 0) > 0;
+  const specEntries = Object.entries(option.specs).slice(0, 4);
+  const scores = option.scores;
 
   return (
     <div
-      className={`w-[290px] rounded-2xl border bg-white p-3.5 shadow-md transition-all ${
+      className={`w-[295px] rounded-2xl border bg-white p-3.5 shadow-md transition-all ${
         isWinner
           ? 'border-[#059669] ring-2 ring-[#059669]/20'
-          : hasTraps
-            ? 'border-[#FDE68A]'
-            : 'border-[#E2E8F0]'
+          : hasConflict
+            ? 'border-[#FECACA]'
+            : hasTraps
+              ? 'border-[#FDE68A]'
+              : 'border-[#E2E8F0]'
       }`}
     >
       <Handle
@@ -128,17 +132,26 @@ const OptionNode: React.FC<NodeProps<Node<OptionNodeData>>> = ({ data }) => {
           </div>
         </div>
 
-        <span
-          className={`rounded-full px-2 py-0.5 text-[9px] font-bold shrink-0 border ${
-            isWinner
-              ? 'bg-[#ECFDF5] text-[#059669] border-[#A7F3D0]'
-              : hasTraps
-                ? 'bg-[#FFFBEB] text-[#D97706] border-[#FDE68A]'
-                : 'bg-[#F3F0FF] text-[#331E6D] border-[#DDD6FE]'
-          }`}
-        >
-          {option.badge}
-        </span>
+        <div className="flex flex-col items-end gap-1 shrink-0">
+          <span
+            className={`rounded-full px-2 py-0.5 text-[9px] font-bold border ${
+              isWinner
+                ? 'bg-[#ECFDF5] text-[#059669] border-[#A7F3D0]'
+                : hasConflict
+                  ? 'bg-[#FEF2F2] text-[#DC2626] border-[#FECACA]'
+                  : hasTraps
+                    ? 'bg-[#FFFBEB] text-[#D97706] border-[#FDE68A]'
+                    : 'bg-[#F3F0FF] text-[#331E6D] border-[#DDD6FE]'
+            }`}
+          >
+            {option.badge}
+          </span>
+          {scores && (
+            <span className="rounded-md bg-[#F8F9FC] border border-[#E2E8F0] px-1.5 py-0.5 text-[9px] font-extrabold text-[#1E1B4B]">
+              Score {scores.overall}/100
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Deterministic True-Cost Box */}
@@ -173,6 +186,56 @@ const OptionNode: React.FC<NodeProps<Node<OptionNodeData>>> = ({ data }) => {
           </div>
         </div>
       </div>
+
+      {/* Multi-Criteria 4-Bar Breakdown */}
+      {scores && (
+        <div className="mt-2 grid grid-cols-4 gap-1 rounded-lg bg-[#F8F9FC] border border-[#E2E8F0] p-1.5 text-[9px]">
+          {(
+            [
+              ['Value', scores.value],
+              ['Specs', scores.specs],
+              ['Fit', scores.fit],
+              ['Trust', scores.trust],
+            ] as const
+          ).map(([label, val]) => (
+            <div key={label} className="space-y-0.5">
+              <div className="flex items-center justify-between font-semibold text-[#475569]">
+                <span>{label}</span>
+                <span className="text-[#1E1B4B]">{val}</span>
+              </div>
+              <div className="h-1 w-full rounded-full bg-[#E2E8F0] overflow-hidden">
+                <div
+                  className={`h-full rounded-full ${
+                    val >= 80 ? 'bg-[#059669]' : val >= 55 ? 'bg-[#331E6D]' : 'bg-[#D97706]'
+                  }`}
+                  style={{ width: `${Math.min(100, Math.max(5, val))}%` }}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {option.verdictNote && (
+        <p className="mt-1.5 text-[10px] leading-snug text-[#475569] line-clamp-2">
+          {option.verdictNote}
+        </p>
+      )}
+
+      {/* Personal Preference / Dealbreaker Conflicts */}
+      {hasConflict && (
+        <div className="mt-1.5 space-y-1">
+          {option.dealbreakerFlags!.slice(0, 2).map((flag, idx) => (
+            <div
+              key={idx}
+              className="flex items-center gap-1 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-2 py-1 text-[10px] font-bold text-[#DC2626]"
+            >
+              <ShieldAlert className="h-3 w-3 shrink-0" />
+              <span className="truncate">{flag}</span>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Key Specs & Policy (Never Hallucinated) */}
       <div className="mt-2 space-y-1 text-[10px]">
@@ -298,7 +361,10 @@ const InnerFlow: React.FC<InnerFlowProps> = ({ nodes, edges, compact }) => {
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      fitView({ padding: 0.12, duration: 200, maxZoom: 1.1 });
+      const el = wrapperRef.current;
+      if (el && el.clientWidth > 0 && el.clientHeight > 0) {
+        fitView({ padding: 0.12, duration: 200, maxZoom: 1.1 });
+      }
     }, 120);
     return () => window.clearTimeout(timer);
   }, [nodes.length, compact, fitView]);
@@ -308,6 +374,7 @@ const InnerFlow: React.FC<InnerFlowProps> = ({ nodes, edges, compact }) => {
     if (!el || typeof ResizeObserver === 'undefined') return;
     let raf = 0;
     const obs = new ResizeObserver(() => {
+      if (el.clientWidth === 0 || el.clientHeight === 0) return;
       window.cancelAnimationFrame(raf);
       raf = window.requestAnimationFrame(() => {
         fitView({ padding: 0.12, duration: 120, maxZoom: 1.1 });

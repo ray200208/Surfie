@@ -15,6 +15,7 @@ import VoiceButton from './VoiceButton';
 
 export interface FocusPanelProps {
   form: FocusForm;
+  isActive?: boolean;
   onFormChange?: (form: FocusForm) => void;
   onActiveFieldsChange?: (fieldIds: string[]) => void;
   onExit?: () => void;
@@ -33,6 +34,7 @@ function isFieldAnswered(field: FocusForm['fields'][number]): boolean {
 
 export default function FocusPanel({
   form,
+  isActive = true,
   onFormChange,
   onActiveFieldsChange,
   onExit,
@@ -135,6 +137,7 @@ export default function FocusPanel({
   }, [showingOriginal, visibleStepKey, onActiveFieldsChange]);
 
   useEffect(() => {
+    if (!isActive) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !showingOriginal) {
         event.preventDefault();
@@ -143,7 +146,7 @@ export default function FocusPanel({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [collapseToOriginal, showingOriginal]);
+  }, [collapseToOriginal, isActive, showingOriginal]);
 
   const updateField = (fieldId: string, value: string) => {
     const nextForm = applyFieldValue(localForm, fieldId, value, 'user');

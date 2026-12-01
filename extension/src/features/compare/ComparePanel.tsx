@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   ChevronRight,
+  Clock,
   ExternalLink,
   Globe,
   Loader2,
@@ -12,6 +13,7 @@ import {
   Server,
   Settings2,
   ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   X,
@@ -19,13 +21,17 @@ import {
 import type { ExecutionLayer } from '../../shared/types';
 import {
   checkBackendHealth,
+  clearCompareHistory,
   DEFAULT_BACKEND_URL,
+  deleteCompareHistoryItem,
   getBackendUrl,
-  loadCompareSession,
+  loadCompareHistory,
+  probeBackendGemini,
   requestAnalyze,
   requestClarify,
   saveBackendUrl,
   saveCompareSession,
+  saveCompareToHistory,
 } from './apiClient';
 import type {
   BackendHealth,
@@ -33,6 +39,7 @@ import type {
   CompareCategory,
   CompareEntryMode,
   CompareFlowStep,
+  ComparePriority,
   CompareSessionState,
   RawTabExtraction,
   SiteCandidate,
@@ -42,12 +49,25 @@ import { DEMO_SCENARIOS } from './demoScenarios';
 import { RecommendedDecisionCard } from './RecommendedDecisionCard';
 import { closeScannedTabs, detectCategory, openAndScanSites } from './sitePlanner';
 import { extractFromTab, jumpAndHighlightTab } from './tabExtractor';
-import { computeRecommendedDecision, recalculateOptionCost } from './trueCostEngine';
+import {
+  computeRecommendedDecision,
+  extractCriteriaKeys,
+  formatMoney,
+  recalculateOptionCost,
+} from './trueCostEngine';
 import { WhiteboardCanvas } from './WhiteboardCanvas';
 
 interface ComparePanelProps {
   onLayerChange: (layer: ExecutionLayer) => void;
+  onBusyChange?: (busy: boolean) => void;
 }
+
+const PRIORITY_OPTIONS: { id: ComparePriority; label: string }[] = [
+  { id: 'balanced', label: 'Balanced' },
+  { id: 'best_specs', label: 'Best Specs' },
+  { id: 'lowest_cost', label: 'Lowest Price' },
+  { id: 'fewest_traps', label: 'Safest' },
+];
 
 interface OpenTabItem {
   id: number;
@@ -62,7 +82,7 @@ interface ScanProgressItem {
   done: boolean;
 }
 
-export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange }) => {
+export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBusyChange }) => {
   const [entryMode, setEntryMode] = useState<CompareEntryMode>('ask');
   const [flowStep, setFlowStep] = useState<CompareFlowStep>('input');
 
@@ -70,6 +90,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange }) => 
   const [backendUrl, setBackendUrl] = useState(DEFAULT_BACKEND_URL);
   const [backendUrlInput, setBackendUrlInput] = useState(DEFAULT_BACKEND_URL);
   const [health, setHealth] = useState<BackendHealth>({ online: false, geminiConfigured: false });
+  const [probingGemini, setProbingGemini] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   // Ask & Browse state
@@ -86,12 +107,14 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange }) => 
   // Open Tabs state
   const [openTabs, setOpenTabs] = useState<OpenTabItem[]>([]);
   const [selectedTabIds, setSelectedTabIds] = useState<number[]>([]);
+  const [openTabsDealbreakers, setOpenTabsDealbreakers] = useState('');
   const [loadingTabs, setLoadingTabs] = useState(false);
 
-  // Scanning & Results
+  // Scanning, Results & History
   const [busyMessage, setBusyMessage] = useState<string | null>(null);
   const [scanProgress, setScanProgress] = useState<ScanProgressItem[]>([]);
   const [session, setSession] = useState<CompareSessionState | null>(null);
+  const [history, setHistory] = useState<CompareSessionState[]>([]);
   const [firewallDrawerOpen, setFirewallDrawerOpen] = useState(false);
   const [anchorNote, setAnchorNote] = useState<string | null>(null);
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
@@ -100,6 +123,17 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange }) => 
     const res = await checkBackendHealth(urlToTest);
     setHealth(res);
   }, []);
+
+  const handleProbeGemini = async () => {
+    setProbingGemini(true);
+    const res = await probeBackendGemini(backendUrl);
+    setHealth(res);
+    setProbingGemini(false);
+  };
+
+  useEffect(() => {
+    onBusyChange?.(busyMessage !== null || flowStep === 'scanning');
+  }, [busyMessage, flowStep, onBusyChange]);
 
   const loadOpenTabs = useCallback(() => {
     if (typeof chrome === 'undefined' || !chrome.tabs?.query) return;
@@ -125,19 +159,20 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange }) => 
       setBackendUrl(url);
       setBackendUrlInput(url);
       await refreshHealth(url);
-      const saved = await loadCompareSession();
-      if (saved) {
-        setSession(saved);
-        setFlowStep('whiteboard');
-      }
+      const savedHistory = await loadCompareHistory();
+      setHistory(savedHistory);
     })();
   }, [loadOpenTabs, onLayerChange, refreshHealth]);
 
   const persistSession = useCallback(
-    async (next: CompareSessionState) => {
+    async (next: CompareSessionState, recordHistory = true) => {
       setSession(next);
       onLayerChange(next.executionLayer);
       await saveCompareSession(next);
+      if (recordHistory) {
+        const updatedHistory = await saveCompareToHistory(next);
+        setHistory(updatedHistory);
+      }
     },
     [onLayerChange]
   );
@@ -253,6 +288,11 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange }) => 
       answers: userAnswers,
       options: analyzed.options,
       recommendation: analyzed.recommendation,
+      priority: analyzed.priorityUsed,
+      criteriaKeys:
+        analyzed.criteriaKeys.length > 0
+          ? analyzed.criteriaKeys
+          : extractCriteriaKeys(analyzed.options),
       quarantinedInjections,
       openedTabIds,
       poweredBy: analyzed.poweredBy,
@@ -262,7 +302,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange }) => 
 
     setBusyMessage(null);
     setFirewallDrawerOpen(false);
-    await persistSession(nextSession);
+    await persistSession(nextSession, true);
     setFlowStep('whiteboard');
   };
 
@@ -323,7 +363,11 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange }) => 
 
     const inferredPrompt = `Compare ${chosen.length} Open Chrome Tabs`;
     const inferredCategory = detectCategory(chosen.map((c) => c.title).join(' '));
-    await finalizeAnalysis(inferredPrompt, inferredCategory, {}, extractions, []);
+    const tabAnswers: Record<string, string> = {};
+    if (openTabsDealbreakers.trim()) {
+      tabAnswers.dealbreakers = openTabsDealbreakers.trim();
+    }
+    await finalizeAnalysis(inferredPrompt, inferredCategory, tabAnswers, extractions, []);
   };
 
   const handleToggleAddon = async (optionId: string) => {
@@ -331,13 +375,52 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange }) => 
     const recalculated = session.options.map((opt) =>
       opt.id === optionId ? recalculateOptionCost(opt, !opt.addonEnabled) : opt
     );
-    const { options, recommendation } = computeRecommendedDecision(recalculated, session.answers);
+    const { options, recommendation, priorityUsed } = computeRecommendedDecision(
+      recalculated,
+      session.answers,
+      session.priority
+    );
     await persistSession({
       ...session,
       options,
       recommendation,
+      priority: priorityUsed,
       updatedAt: new Date().toISOString(),
     });
+  };
+
+  const handlePriorityChange = async (nextPriority: ComparePriority) => {
+    if (!session) return;
+    const { options, recommendation, priorityUsed } = computeRecommendedDecision(
+      session.options,
+      session.answers,
+      nextPriority
+    );
+    await persistSession({
+      ...session,
+      options,
+      recommendation,
+      priority: priorityUsed,
+      updatedAt: new Date().toISOString(),
+    });
+  };
+
+  const handleOpenHistoryItem = async (item: CompareSessionState) => {
+    setAnchorNote(null);
+    setFirewallDrawerOpen(false);
+    await persistSession(item, false);
+    setEntryMode('ask');
+    setFlowStep('whiteboard');
+  };
+
+  const handleDeleteHistoryItem = async (id: string) => {
+    const updated = await deleteCompareHistoryItem(id);
+    setHistory(updated);
+  };
+
+  const handleClearHistory = async () => {
+    await clearCompareHistory();
+    setHistory([]);
   };
 
   const handleJumpToAnchor = async (
@@ -386,7 +469,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange }) => 
                 }
                 setEntryMode('ask');
               }}
-              className={`rounded-lg px-2.5 py-1 transition-all cursor-pointer ${
+              className={`rounded-lg px-2 py-1 transition-all cursor-pointer ${
                 entryMode === 'ask'
                   ? 'bg-white text-[#331E6D] shadow-xs font-bold'
                   : 'text-[#64748B] hover:text-[#1E1B4B]'
@@ -400,13 +483,24 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange }) => 
                 setEntryMode('tabs');
                 loadOpenTabs();
               }}
-              className={`rounded-lg px-2.5 py-1 transition-all cursor-pointer ${
+              className={`rounded-lg px-2 py-1 transition-all cursor-pointer ${
                 entryMode === 'tabs'
                   ? 'bg-white text-[#331E6D] shadow-xs font-bold'
                   : 'text-[#64748B] hover:text-[#1E1B4B]'
               }`}
             >
               Open Tabs ({openTabs.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setEntryMode('history')}
+              className={`rounded-lg px-2 py-1 transition-all cursor-pointer ${
+                entryMode === 'history'
+                  ? 'bg-white text-[#331E6D] shadow-xs font-bold'
+                  : 'text-[#64748B] hover:text-[#1E1B4B]'
+              }`}
+            >
+              History ({history.length})
             </button>
           </div>
 
@@ -438,13 +532,24 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange }) => 
           <div className="rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] p-2.5 space-y-2 text-[11px]">
             <div className="flex items-center justify-between font-bold text-[#1E1B4B]">
               <span>FastAPI Backend URL</span>
-              <button
-                type="button"
-                onClick={() => void refreshHealth(backendUrl)}
-                className="inline-flex items-center gap-1 text-[10px] text-[#331E6D] cursor-pointer"
-              >
-                <RefreshCw className="h-3 w-3" /> Re-check
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={probingGemini}
+                  onClick={() => void handleProbeGemini()}
+                  className="inline-flex items-center gap-1 rounded-md border border-[#DDD6FE] bg-[#F3F0FF] px-2 py-0.5 text-[10px] font-bold text-[#331E6D] hover:bg-[#E9E3FF] cursor-pointer disabled:opacity-50"
+                >
+                  {probingGemini ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
+                  {probingGemini ? 'Testing...' : 'Test Live Gemini'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void refreshHealth(backendUrl)}
+                  className="inline-flex items-center gap-1 text-[10px] text-[#331E6D] cursor-pointer"
+                >
+                  <RefreshCw className="h-3 w-3" /> Re-check
+                </button>
+              </div>
             </div>
             <div className="flex gap-1.5">
               <input
@@ -461,8 +566,21 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange }) => 
                 Save
               </button>
             </div>
+            {health.liveOk !== undefined && (
+              <div
+                className={`rounded-lg border px-2.5 py-1.5 text-[10px] font-semibold ${
+                  health.liveOk
+                    ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#059669]'
+                    : 'border-[#FECACA] bg-[#FEF2F2] text-[#DC2626]'
+                }`}
+              >
+                {health.liveOk
+                  ? `Live Gemini OK • ${health.activeModel || health.fastModel} (${health.latencyMs ?? 0}ms)`
+                  : `Live Gemini failed: ${health.error || 'Unavailable'}`}
+              </div>
+            )}
             <p className="text-[10px] text-[#64748B]">
-              Start FastAPI locally in WSL2 to unlock Gemini Flash Q&amp;A and extraction; offline fallback stays active automatically.
+              Model chain: {health.fallbackModels?.join(' → ') || health.fastModel || 'gemini-3.6-flash'}. Offline fallback stays active automatically.
             </p>
           </div>
         )}
@@ -560,6 +678,19 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange }) => 
             })}
           </div>
 
+          <div className="rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] p-2.5 space-y-1.5">
+            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#331E6D]">
+              Personal Preferences / Dealbreakers (Optional)
+            </label>
+            <input
+              type="text"
+              value={openTabsDealbreakers}
+              onChange={(e) => setOpenTabsDealbreakers(e.target.value)}
+              placeholder="e.g., No breathable mesh (pet would damage it), must have lumbar support"
+              className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-[11px] text-[#1E1B4B] focus:border-[#331E6D] focus:outline-none"
+            />
+          </div>
+
           <button
             type="button"
             disabled={selectedTabIds.length === 0}
@@ -568,6 +699,100 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange }) => 
           >
             Compare {selectedTabIds.length} Selected Tab{selectedTabIds.length === 1 ? '' : 's'}
           </button>
+        </div>
+      )}
+
+      {/* ENTRY MODE: HISTORY TAB */}
+      {entryMode === 'history' && (
+        <div className="rounded-2xl border border-[#E2E8F0] bg-white p-3.5 shadow-xs space-y-3">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-[#1E1B4B]">Comparison History</h2>
+              <p className="text-[11px] text-[#475569]">
+                Confirmed comparisons are saved here so tab switches never interrupt your current work.
+              </p>
+            </div>
+            {history.length > 0 && (
+              <button
+                type="button"
+                onClick={() => void handleClearHistory()}
+                className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-2 py-1 text-[10px] font-bold text-[#DC2626] hover:bg-[#FEE2E2] cursor-pointer shrink-0"
+              >
+                Clear All
+              </button>
+            )}
+          </div>
+
+          {history.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8F9FC] p-5 text-center space-y-1.5">
+              <Clock className="h-5 w-5 text-[#94A3B8] mx-auto" />
+              <div className="text-xs font-bold text-[#475569]">No saved comparisons yet</div>
+              <p className="text-[11px] text-[#64748B]">
+                Run a guided comparison, compare open tabs, or load an Instant Demo preset to save it here.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2 max-h-[360px] overflow-y-auto pr-1">
+              {history.map((item) => {
+                const winner = item.options.find((o) => o.id === item.recommendation.winnerId);
+                return (
+                  <div
+                    key={item.id}
+                    className="rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] p-2.5 hover:border-[#331E6D]/50 hover:bg-white transition-all space-y-1.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenHistoryItem(item)}
+                        className="text-left min-w-0 flex-1 cursor-pointer"
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <span className="rounded-full bg-[#F3F0FF] px-2 py-0.5 text-[9px] font-bold uppercase text-[#331E6D]">
+                            {item.category}
+                          </span>
+                          <span className="text-[10px] text-[#64748B]">
+                            {new Date(item.updatedAt).toLocaleString([], {
+                              month: 'short',
+                              day: 'numeric',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                        </div>
+                        <div className="mt-1 text-xs font-bold text-[#1E1B4B] truncate">
+                          {item.normalizedGoal || item.prompt}
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteHistoryItem(item.id)}
+                        title="Remove from history"
+                        className="rounded-md p-1 text-[#94A3B8] hover:bg-[#FEF2F2] hover:text-[#DC2626] cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 text-[10px]">
+                      <span className="font-semibold text-[#059669] truncate">
+                        Winner: {item.recommendation.winnerName}
+                        {winner?.scores ? ` (${winner.scores.overall}/100)` : ''}
+                        {winner ? ` • ${formatMoney(winner.totalCost, winner.currency)}` : ''}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenHistoryItem(item)}
+                        className="font-bold text-[#331E6D] hover:underline shrink-0 cursor-pointer"
+                      >
+                        Open ({item.options.length}) →
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -678,6 +903,22 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange }) => 
                 />
               </div>
             ))}
+
+            <div className="rounded-xl border border-[#DDD6FE] bg-[#F3F0FF]/50 p-2.5 space-y-1.5">
+              <label className="block text-xs font-bold text-[#331E6D]">
+                4. Personal Preferences / Dealbreakers (Optional)
+              </label>
+              <input
+                type="text"
+                value={answers.dealbreakers ?? ''}
+                onChange={(e) => setAnswers((prev) => ({ ...prev, dealbreakers: e.target.value }))}
+                placeholder="e.g., No breathable mesh (pet would damage it), must have lumbar support"
+                className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-[11px] text-[#1E1B4B] focus:border-[#331E6D] focus:outline-none"
+              />
+              <p className="text-[10px] text-[#64748B]">
+                Options conflicting with your constraints are automatically flagged and down-ranked.
+              </p>
+            </div>
           </div>
 
           <button
@@ -848,6 +1089,32 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange }) => 
               )
             }
           />
+
+          {/* Live Multi-Criteria Priority Switcher */}
+          <div className="rounded-2xl border border-[#E2E8F0] bg-white px-3 py-2 shadow-xs flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
+              <SlidersHorizontal className="h-3 w-3 text-[#331E6D]" /> Weighting
+            </span>
+            <div className="inline-flex flex-wrap rounded-xl bg-[#F1F5F9] p-0.5 text-[10px] font-semibold">
+              {PRIORITY_OPTIONS.map((p) => {
+                const active = (session.priority || 'balanced') === p.id;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => void handlePriorityChange(p.id)}
+                    className={`rounded-lg px-2 py-0.5 transition-all cursor-pointer ${
+                      active
+                        ? 'bg-white text-[#331E6D] shadow-xs font-bold'
+                        : 'text-[#64748B] hover:text-[#1E1B4B]'
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           {/* Whiteboard Action Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-2xl border border-[#E2E8F0] bg-white px-3 py-2 shadow-xs">

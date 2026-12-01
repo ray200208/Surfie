@@ -18,8 +18,15 @@ export const RecommendedDecisionCard: React.FC<RecommendedDecisionCardProps> = (
     <div className="rounded-2xl border border-[#A7F3D0] bg-gradient-to-br from-[#ECFDF5] via-white to-[#F8F9FC] p-3.5 shadow-sm space-y-2.5">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <div className="inline-flex items-center gap-1 rounded-full bg-[#059669] px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
-            <Award className="h-3 w-3" /> Recommended Decision
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="inline-flex items-center gap-1 rounded-full bg-[#059669] px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
+              <Award className="h-3 w-3" /> Recommended Decision
+            </div>
+            {winnerOption?.scores && (
+              <span className="rounded-full border border-[#A7F3D0] bg-white px-2 py-0.5 text-[10px] font-extrabold text-[#059669]">
+                Match {winnerOption.scores.overall}/100
+              </span>
+            )}
           </div>
           <h3 className="mt-1.5 text-sm font-extrabold text-[#1E1B4B] leading-snug">
             {recommendation.headline}
