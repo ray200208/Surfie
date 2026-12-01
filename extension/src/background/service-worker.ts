@@ -1,5 +1,5 @@
 import type { PandaMessage } from '../shared/messages';
-import { getVaultState } from '../shared/storage';
+import { DAILY_BRIEFING_ID, getVaultState } from '../shared/storage';
 import {
   ALARM_PREFIX,
   PENDING_TRIGGER_KEY,
@@ -16,6 +16,7 @@ import {
   isHighStakesStep,
   isSensitiveStep,
   openAppForExecution,
+  runDailyBriefing,
   sendStepToTab,
 } from '../features/replay/replayEngine';
 
@@ -87,6 +88,28 @@ chrome.alarms?.onAlarm.addListener(async (alarm) => {
         payload: { workflowId: sched.workflowId, workflowName: displayName },
       } satisfies PandaMessage)
       .catch(() => { /* Side Panel closed */ });
+    return;
+  }
+
+  // Special built-in Daily Briefing recipe
+  if (!isQuick && wf?.id === DAILY_BRIEFING_ID) {
+    try {
+      const data = await runDailyBriefing();
+      const summary = [
+        `Schedule: ${data.schedule.length ? data.schedule[0] : 'No events'}`,
+        `Weather: ${data.weather}`,
+        `Deadlines: ${data.deadlines.length ? data.deadlines[0] : 'None'}`,
+      ].join(' | ');
+      chrome.notifications?.create(`pp_briefing_${Date.now()}`, {
+        type: 'basic',
+        iconUrl: 'icons/icon48.png',
+        title: 'Daily Briefing',
+        message: summary,
+        priority: 2,
+      });
+    } catch (err) {
+      console.warn('[PandaPilot] Scheduled Daily Briefing failed:', err);
+    }
     return;
   }
 

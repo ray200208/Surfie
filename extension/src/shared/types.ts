@@ -108,6 +108,13 @@ export interface PageSnapshot {
   inputs: { selector: string; value: string; isContentEditable?: boolean }[];
 }
 
+export interface DailyBriefingData {
+  schedule: string[];
+  weather: string;
+  deadlines: string[];
+  capturedAt: number;
+}
+
 export type ScheduleKind = 'interval' | 'daily' | 'weekly';
 
 export interface QuickSendScheduleConfig {

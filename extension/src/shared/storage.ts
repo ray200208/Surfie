@@ -30,7 +30,31 @@ export const DEFAULT_PERSONAS: PersonaProfile[] = [
   },
 ];
 
+export const DAILY_BRIEFING_ID = 'daily-briefing';
+
 export const DEFAULT_WORKFLOWS: WorkflowRecipe[] = [
+  {
+    id: DAILY_BRIEFING_ID,
+    name: 'Daily Briefing',
+    urlPattern: 'Weather • Calendar • Classroom',
+    steps: [
+      {
+        selector: '__briefing_weather__',
+        action: 'click',
+        label: 'Check Weather (Precipitation & Next 3h Rating)',
+      },
+      {
+        selector: '__briefing_calendar__',
+        action: 'click',
+        label: "Check Today's Schedule (Google Calendar)",
+      },
+      {
+        selector: '__briefing_classroom__',
+        action: 'click',
+        label: 'Check Assignment Deadlines (Google Classroom)',
+      },
+    ],
+  },
   {
     id: 'ssn-lms-lab-upload',
     name: 'SSN LMS Weekly Lab Submission',
@@ -62,10 +86,14 @@ export async function getVaultState(): Promise<PandaStorageSchema> {
         resolve(DEFAULT_STORAGE);
         return;
       }
+      const savedWorkflows = saved.workflows ?? DEFAULT_WORKFLOWS;
+      const workflows = savedWorkflows.some((w) => w.id === DAILY_BRIEFING_ID)
+        ? savedWorkflows.map((w) => (w.id === DAILY_BRIEFING_ID ? DEFAULT_WORKFLOWS[0] : w))
+        : [DEFAULT_WORKFLOWS[0], ...savedWorkflows];
       resolve({
         personas: saved.personas?.length ? saved.personas : DEFAULT_PERSONAS,
         activePersonaId: saved.activePersonaId ?? 'college',
-        workflows: saved.workflows ?? DEFAULT_WORKFLOWS,
+        workflows,
         sitePreferences: saved.sitePreferences ?? {},
       });
     });
