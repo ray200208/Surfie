@@ -28,6 +28,7 @@ export type PandaMessage =
   | { type: 'REPLAY_STEP'; payload: { step: WorkflowStep; confirmed?: boolean; expectedLabel?: string } }
   | { type: 'CAPTURE_SNAPSHOT' }
   | { type: 'RESTORE_SNAPSHOT'; payload: { snapshot: PageSnapshot } }
+  | { type: 'SCRAPE_BRIEFING'; payload: { source: 'calendar' | 'weather' | 'classroom' } }
   | { type: 'ACTIVE_TAB_UPDATED'; payload: { tabId: number; url: string; title: string } }
   | { type: 'SCHEDULE_TRIGGERED'; payload: { workflowId: string; workflowName: string } }
   | {
@@ -53,6 +54,7 @@ export interface PandaResponseMap {
   REPLAY_STEP: ReplayStepResult;
   CAPTURE_SNAPSHOT: PageSnapshot;
   RESTORE_SNAPSHOT: { ok: boolean };
+  SCRAPE_BRIEFING: { items: string[] };
 }
 
 export type RequestMessageType = keyof PandaResponseMap;
