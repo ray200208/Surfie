@@ -63,6 +63,7 @@ export function App() {
   const [prompt, setPrompt] = useState('');
   const [lastCommand, setLastCommand] = useState<string | null>(null);
   const [isListening, setIsListening] = useState(false);
+  const [isCompareBusy, setIsCompareBusy] = useState(false);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const isReplayingRef = useRef(false);
   const activeModeRef = useRef<PandaMode>(activeMode);
@@ -88,20 +89,6 @@ export function App() {
       if (message?.type === 'ACTIVE_TAB_UPDATED') {
         setActiveUrl(message.payload.url);
         setActiveTitle(message.payload.title);
-        // Never kick the user out of Replay when switching tabs (recording, saving, or replaying).
-        if (message.payload.url && activeModeRef.current !== 'replay' && !isReplayingRef.current) {
-          getRecBuffer()
-            .then((rec) => {
-              if (!rec.active && activeModeRef.current !== 'replay' && !isReplayingRef.current) {
-                setActiveMode(autoDetectMode(message.payload.url));
-              }
-            })
-            .catch(() => {
-              if (activeModeRef.current !== 'replay' && !isReplayingRef.current) {
-                setActiveMode(autoDetectMode(message.payload.url));
-              }
-            });
-        }
       }
     };
 
@@ -181,7 +168,7 @@ export function App() {
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <PandaEmblem size={26} />
-            <span className="text-sm font-extrabold tracking-tight text-[#1E1B4B]">PandaPilot</span>
+            <span className="text-sm font-extrabold tracking-tight text-[#1E1B4B]">Surfie</span>
           </div>
 
           <div
@@ -204,13 +191,19 @@ export function App() {
               <button
                 key={tab.id}
                 onClick={() => setActiveMode(tab.id)}
-                className={`rounded-lg py-1.5 text-[11px] font-semibold transition-all cursor-pointer ${
+                className={`relative rounded-lg py-1.5 text-[11px] font-semibold transition-all cursor-pointer inline-flex items-center justify-center gap-1 ${
                   isActive
                     ? 'bg-white text-[#331E6D] shadow-xs font-bold'
                     : 'text-[#475569] hover:text-[#1E1B4B]'
                 }`}
               >
                 {tab.label}
+                {tab.id === 'compare' && isCompareBusy && (
+                  <span
+                    title="Comparison running in background"
+                    className="h-1.5 w-1.5 rounded-full bg-[#D9433B] animate-pulse"
+                  />
+                )}
               </button>
             );
           })}
@@ -230,7 +223,7 @@ export function App() {
                   ? 'தமிழ் / Tanglish-ல் கேளுங்கள்...'
                   : language === 'HI'
                     ? 'हिंदी में पूछें...'
-                    : 'Ask PandaPilot about this tab...'
+                    : 'Ask Surfie about this tab...'
               }
               className="w-full rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] pl-3 pr-8 py-1.5 text-xs text-[#1E1B4B] placeholder:text-[#94A3B8] focus:border-[#331E6D] focus:bg-white focus:outline-none"
             />
@@ -282,21 +275,42 @@ export function App() {
         </div>
       </div>
 
-      {/* Active Feature Panel */}
+      {/* Active Feature Panels (kept mounted so tab/mode switches never abort in-flight work) */}
       <main className="flex-1 overflow-y-auto p-4">
-        {activeMode === 'discovery' && (
-          <DiscoveryPanel language={language} onLayerChange={setExecutionLayer} />
-        )}
-        {activeMode === 'compare' && <ComparePanel onLayerChange={setExecutionLayer} />}
-        {activeMode === 'forms' && <FormsPanel onLayerChange={setExecutionLayer} />}
-        {activeMode === 'replay' && (
+        <div className={activeMode === 'discovery' ? 'block' : 'hidden'}>
+          <DiscoveryPanel
+            language={language}
+            onLayerChange={(layer) => {
+              if (activeModeRef.current === 'discovery') setExecutionLayer(layer);
+            }}
+          />
+        </div>
+        <div className={activeMode === 'compare' ? 'block' : 'hidden'}>
+          <ComparePanel
+            onLayerChange={(layer) => {
+              if (activeModeRef.current === 'compare') setExecutionLayer(layer);
+            }}
+            onBusyChange={setIsCompareBusy}
+          />
+        </div>
+        <div className={activeMode === 'forms' ? 'block' : 'hidden'}>
+          <FormsPanel
+            isActive={activeMode === 'forms'}
+            onLayerChange={(layer) => {
+              if (activeModeRef.current === 'forms') setExecutionLayer(layer);
+            }}
+          />
+        </div>
+        <div className={activeMode === 'replay' ? 'block' : 'hidden'}>
           <ReplayPanel
-            onLayerChange={setExecutionLayer}
+            onLayerChange={(layer) => {
+              if (activeModeRef.current === 'replay') setExecutionLayer(layer);
+            }}
             onReplayingChange={(v) => {
               isReplayingRef.current = v;
             }}
           />
-        )}
+        </div>
       </main>
 
       {/* Persistent Telemetry Footer */}

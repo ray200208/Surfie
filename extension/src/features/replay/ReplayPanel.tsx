@@ -28,6 +28,7 @@ import type {
   WorkflowSchedule,
   WorkflowStep,
 } from '../../shared/types';
+import { ReadAloudButton } from '../../sidepanel/ReadAloudButton';
 import {
   DAY_LABELS,
   clearPendingTrigger,
@@ -87,7 +88,10 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
   const [isReplaying, setIsReplaying] = useState(false);
   const [activeStepIndex, setActiveStepIndex] = useState<number | null>(null);
   const [stepStatuses, setStepStatuses] = useState<StepStatus[]>([]);
-  const [pendingConfirm, setPendingConfirm] = useState<WorkflowStep | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    step: WorkflowStep;
+    expectedLabel: string;
+  } | null>(null);
   const [replayResult, setReplayResult] = useState<{ ok: boolean; msg: string } | null>(null);
   const [recipeName, setRecipeName] = useState('');
   const [liveCount, setLiveCount] = useState(0);
@@ -252,9 +256,9 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
     }
   };
 
-  const waitForConfirmation = (step: WorkflowStep) =>
+  const waitForConfirmation = (step: WorkflowStep, expectedLabel: string) =>
     new Promise<boolean>((resolve) => {
-      setPendingConfirm(step);
+      setPendingConfirm({ step, expectedLabel });
       confirmResolverRef.current = (ok) => {
         confirmResolverRef.current = null;
         setPendingConfirm(null);
@@ -343,9 +347,11 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
       }
 
       let confirmed = false;
+      let expectedLabel: string | undefined;
       if (isHighStakesStep(step)) {
+        expectedLabel = (step.label || step.target?.text || step.target?.ariaLabel || '').trim() || undefined;
         setStatusAt(i, 'awaiting');
-        confirmed = await waitForConfirmation(step);
+        confirmed = await waitForConfirmation(step, expectedLabel || step.selector);
         if (!confirmed || abortRef.current) {
           setStatusAt(i, 'failed');
           abortRef.current = true;
@@ -361,13 +367,14 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
         if (aborted()) break;
         let res =
           lockedTabId !== undefined
-            ? await sendStepToTab(lockedTabId, step, confirmed, aborted)
-            : await sendStepWithRetry(step, confirmed, aborted);
+            ? await sendStepToTab(lockedTabId, step, confirmed, aborted, 12000, expectedLabel)
+            : await sendStepWithRetry(step, confirmed, aborted, 10000, expectedLabel);
 
         // Content script may flag something as high-stakes that we didn't detect.
         if (res.status === 'requires_confirmation' && !confirmed) {
+          const previewLabel = (res.matchedText || step.label || step.target?.text || '').trim();
           setStatusAt(i, 'awaiting');
-          const ok = await waitForConfirmation(step);
+          const ok = await waitForConfirmation(step, previewLabel || step.selector);
           if (!ok || abortRef.current) {
             setStatusAt(i, 'failed');
             abortRef.current = true;
@@ -376,8 +383,8 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
           setStatusAt(i, 'running');
           res =
             lockedTabId !== undefined
-              ? await sendStepToTab(lockedTabId, step, true, aborted)
-              : await sendStepWithRetry(step, true, aborted);
+              ? await sendStepToTab(lockedTabId, step, true, aborted, 12000, previewLabel || undefined)
+              : await sendStepWithRetry(step, true, aborted, 10000, previewLabel || undefined);
         }
 
         if (res.status === 'skipped_sensitive') {
@@ -454,10 +461,12 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
       setActiveStepIndex(i);
 
       let confirmed = false;
+      let expectedLabel: string | undefined;
       if (isHighStakesStep(step)) {
         if (runMode === 'background') await focusTabWindow(targetTabId);
+        expectedLabel = (step.label || step.target?.text || step.target?.ariaLabel || '').trim() || undefined;
         setStatusAt(i, 'awaiting');
-        confirmed = await waitForConfirmation(step);
+        confirmed = await waitForConfirmation(step, expectedLabel || step.selector);
         if (!confirmed || abortRef.current) {
           setStatusAt(i, 'failed');
           abortRef.current = true;
@@ -468,18 +477,19 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
       setStatusAt(i, 'running');
       const aborted = () => abortRef.current;
       try {
-        let res = await sendStepToTab(targetTabId, step, confirmed, aborted, 12000);
+        let res = await sendStepToTab(targetTabId, step, confirmed, aborted, 12000, expectedLabel);
         if (res.status === 'requires_confirmation' && !confirmed) {
           if (runMode === 'background') await focusTabWindow(targetTabId);
+          const previewLabel = (res.matchedText || step.label || step.target?.text || '').trim();
           setStatusAt(i, 'awaiting');
-          const ok = await waitForConfirmation(step);
+          const ok = await waitForConfirmation(step, previewLabel || step.selector);
           if (!ok || abortRef.current) {
             setStatusAt(i, 'failed');
             abortRef.current = true;
             break;
           }
           setStatusAt(i, 'running');
-          res = await sendStepToTab(targetTabId, step, true, aborted, 12000);
+          res = await sendStepToTab(targetTabId, step, true, aborted, 12000, previewLabel || undefined);
         }
         if (!res.ok) {
           setStatusAt(i, 'failed');
@@ -1420,12 +1430,18 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
 
         {pendingConfirm && (
           <div className="rounded-xl border border-[#FCD34D] bg-[#FFFBEB] p-3 space-y-2">
-            <div className="flex items-start gap-2 text-[11px] text-[#92400E]">
-              <AlertTriangle className="h-4 w-4 text-[#D97706] shrink-0 mt-0.5" />
-              <span>
-                <strong>High-stakes action:</strong> “{pendingConfirm.label || pendingConfirm.selector}”. This may
-                submit data or place an order.
-              </span>
+            <div className="flex items-start justify-between gap-2 text-[11px] text-[#92400E]">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="h-4 w-4 text-[#D97706] shrink-0 mt-0.5" />
+                <span>
+                  <strong>High-stakes action:</strong> “{pendingConfirm.expectedLabel}”. This may
+                  submit data or place an order. Surfie will re-verify this button right before clicking.
+                </span>
+              </div>
+              <ReadAloudButton
+                text={`Safety Gate confirmation required. High-stakes action: ${pendingConfirm.expectedLabel}. Confirm to execute or cancel to stop.`}
+                compact
+              />
             </div>
             <div className="flex gap-2">
               <button
