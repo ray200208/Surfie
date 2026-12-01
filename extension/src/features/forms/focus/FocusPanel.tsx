@@ -12,6 +12,7 @@ import type { LanguageCode } from '../../../shared/types';
 import FocusField from './FocusField';
 import ReviewCard from './ReviewCard';
 import VoiceButton from './VoiceButton';
+import { ReadAloudButton } from '../../../sidepanel/ReadAloudButton';
 
 export interface FocusPanelProps {
   form: FocusForm;
@@ -166,6 +167,26 @@ export default function FocusPanel({
     setStepIndex(0);
   };
 
+  const handleVoiceTranscript = (transcript: string) => {
+    const targetField =
+      temporaryEditField ??
+      stepFields.find((f) => f.inputType === 'text' || f.inputType === 'textarea') ??
+      stepFields[0];
+    if (!targetField) return;
+    const existing = targetField.value.trim();
+    const nextValue =
+      targetField.inputType === 'textarea' && existing ? `${existing} ${transcript}` : transcript;
+    updateField(targetField.id, nextValue);
+  };
+
+  const stepReadAloudText = isTemporaryEditing
+    ? `Edit ${temporaryEditField.label}.`
+    : currentStep.kind === 'review'
+      ? `Review your answers for ${localForm.title} before confirming.`
+      : `Step ${stepIndex + 1} of ${plan.steps.length}: ${currentStep.title}. ${stepFields
+          .map((f) => f.label)
+          .join(', ')}.`;
+
   if (showingOriginal) {
     return (
       <div className="flex items-center justify-between gap-3 rounded-xl border border-[#E2E8F0] bg-white px-4 py-3 shadow-xs">
@@ -190,7 +211,12 @@ export default function FocusPanel({
             <h2 className="mt-0.5 truncate text-sm font-bold text-[#1E1B4B]">{localForm.title}</h2>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            <VoiceButton language={language} onLanguageChange={setLanguage} />
+            <ReadAloudButton text={stepReadAloudText} language={language} compact />
+            <VoiceButton
+              language={language}
+              onLanguageChange={setLanguage}
+              onTranscript={handleVoiceTranscript}
+            />
             {onExit && (
               <button
                 type="button"

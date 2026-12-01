@@ -1,5 +1,5 @@
 import { sendToActiveTab, sendToTab, type ReplayStepResult } from '../../shared/messages';
-import { deleteWorkflowRecipe, saveWorkflowRecipe } from '../../shared/storage';
+import { deleteWorkflowRecipe, saveAllWorkflowRecipes, saveWorkflowRecipe } from '../../shared/storage';
 import type { PageSnapshot, WorkflowRecipe, WorkflowStep } from '../../shared/types';
 
 export type StepStatus = 'pending' | 'running' | 'awaiting' | 'completed' | 'failed' | 'skipped';
@@ -50,6 +50,7 @@ export function buildRecipe(name: string, steps: WorkflowStep[], startUrl?: stri
 
 export const persistRecipe = (recipe: WorkflowRecipe) => saveWorkflowRecipe(recipe);
 export const removeRecipe = (id: string) => deleteWorkflowRecipe(id);
+export const saveWorkflowOrder = (workflows: WorkflowRecipe[]) => saveAllWorkflowRecipes(workflows);
 
 // ==================== Cross-tab recording buffer ====================
 // Keep key in sync with src/content/index.ts
@@ -130,10 +131,10 @@ function nextTabEvent(ms: number): Promise<void> {
     const done = () => {
       chrome.tabs.onUpdated.removeListener(done);
       chrome.tabs.onActivated.removeListener(done);
-      window.clearTimeout(timer);
+      clearTimeout(timer);
       resolve();
     };
-    const timer = window.setTimeout(done, ms);
+    const timer = setTimeout(done, ms);
     chrome.tabs.onUpdated.addListener(done);
     chrome.tabs.onActivated.addListener(done);
   });
@@ -165,21 +166,37 @@ function pageMatchesStep(currentUrl?: string, stepUrl?: string): boolean {
   }
 }
 
+/** Retry chrome.tabs.update briefly if Chrome throws "Tabs cannot be edited right now (user may be dragging a tab)". */
+async function safeUpdateTab(tabId: number, props: chrome.tabs.UpdateProperties): Promise<void> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      await chrome.tabs.update(tabId, props);
+      return;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!/cannot be edited right now/i.test(msg) || attempt === 4) throw err;
+      await sleep(350);
+    }
+  }
+}
+
 /**
- * Make sure the active tab is on the page where `step` was recorded.
- * 1. Waits (event-based) for a click-triggered navigation to settle.
- * 2. If another tab already has that page open, switches to it.
- * 3. Otherwise navigates the active tab to `step.url` (mid-workflow fallback; starting URL is already validated).
+ * Make sure `targetTabId` (or the active tab if omitted) is on the page where `step` was recorded.
+ * Locking onto `targetTabId` lets the user switch tabs freely while replay keeps running.
  */
-export async function ensureStepPage(step: WorkflowStep, isAborted: () => boolean): Promise<void> {
-  if (!step.url) return;
+export async function ensureStepPage(
+  step: WorkflowStep,
+  isAborted: () => boolean,
+  targetTabId?: number
+): Promise<number | undefined> {
+  if (!step.url) return targetTabId;
   const end = Date.now() + 4000;
   while (Date.now() < end) {
-    if (isAborted()) return;
-    const tab = await getActiveTab();
+    if (isAborted()) return targetTabId;
+    const tab = targetTabId !== undefined ? await chrome.tabs.get(targetTabId).catch(() => undefined) : await getActiveTab();
     if (tab && pageMatchesStep(tab.url, step.url)) {
-      await waitForActiveTabLoaded();
-      return;
+      if (tab.id !== undefined) await waitForTabLoaded(tab.id);
+      return tab.id;
     }
     await nextTabEvent(300);
   }
@@ -187,17 +204,17 @@ export async function ensureStepPage(step: WorkflowStep, isAborted: () => boolea
   const tabs = await chrome.tabs.query({ currentWindow: true });
   const match = tabs.find((t) => pageMatchesStep(t.url, step.url));
   if (match?.id) {
-    await chrome.tabs.update(match.id, { active: true });
-    await waitForActiveTabLoaded();
-    return;
+    if (targetTabId === undefined) await safeUpdateTab(match.id, { active: true });
+    await waitForTabLoaded(match.id);
+    return match.id;
   }
 
-  const cur = await getActiveTab();
+  const cur = targetTabId !== undefined ? await chrome.tabs.get(targetTabId).catch(() => undefined) : await getActiveTab();
   if (cur?.id) {
-    await chrome.tabs.update(cur.id, { url: step.url });
+    await safeUpdateTab(cur.id, { url: step.url });
     await nextTabEvent(500);
-    await waitForActiveTabLoaded();
-    return;
+    await waitForTabLoaded(cur.id);
+    return cur.id;
   }
   throw new Error(`Expected page ${step.url} but the browser is on ${cur?.url ?? 'an unknown page'}`);
 }
@@ -475,14 +492,18 @@ export async function sendStepToTab(
   step: WorkflowStep,
   confirmed: boolean,
   isAborted: () => boolean,
-  timeoutMs = 12000
+  timeoutMs = 12000,
+  expectedLabel?: string
 ): Promise<ReplayStepResult> {
   const end = Date.now() + timeoutMs;
   let lastErr = 'Timed out';
   while (Date.now() < end && !isAborted()) {
     try {
       await waitForTabLoaded(tabId, 8000);
-      const res = await sendToTab(tabId, { type: 'REPLAY_STEP', payload: { step, confirmed } });
+      const res = await sendToTab(tabId, {
+        type: 'REPLAY_STEP',
+        payload: { step, confirmed, expectedLabel },
+      });
       if (step.action === 'upload' && res.ok) {
         const filePath = (step.filePath ?? step.value ?? '').trim();
         if (!filePath) {
@@ -508,14 +529,18 @@ export async function sendStepWithRetry(
   step: WorkflowStep,
   confirmed: boolean,
   isAborted: () => boolean,
-  timeoutMs = 10000
+  timeoutMs = 10000,
+  expectedLabel?: string
 ): Promise<ReplayStepResult> {
   const end = Date.now() + timeoutMs;
   let lastErr = 'Timed out';
   while (Date.now() < end && !isAborted()) {
     try {
       await waitForActiveTabLoaded(8000);
-      const res = await sendToActiveTab({ type: 'REPLAY_STEP', payload: { step, confirmed } });
+      const res = await sendToActiveTab({
+        type: 'REPLAY_STEP',
+        payload: { step, confirmed, expectedLabel },
+      });
       if (step.action === 'upload' && res.ok) {
         const filePath = (step.filePath ?? step.value ?? '').trim();
         if (!filePath) {

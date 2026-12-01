@@ -10,7 +10,7 @@ import type {
 
 export interface ReplayStepResult {
   ok: boolean;
-  status: 'executed' | 'skipped_sensitive' | 'requires_confirmation' | 'not_found';
+  status: 'executed' | 'skipped_sensitive' | 'requires_confirmation' | 'label_mismatch' | 'not_found';
   matchedText?: string;
   /** Unique selector for a resolved `<input type="file">` (used by chrome.debugger DOM.setFileInputFiles). */
   resolvedSelector?: string;
@@ -25,10 +25,21 @@ export type PandaMessage =
   | { type: 'FILL_SAFE_FIELDS'; payload: { fields: FillFieldInstruction[] } }
   | { type: 'START_RECORDING' }
   | { type: 'STOP_RECORDING' }
-  | { type: 'REPLAY_STEP'; payload: { step: WorkflowStep; confirmed?: boolean } }
+  | { type: 'REPLAY_STEP'; payload: { step: WorkflowStep; confirmed?: boolean; expectedLabel?: string } }
   | { type: 'CAPTURE_SNAPSHOT' }
   | { type: 'RESTORE_SNAPSHOT'; payload: { snapshot: PageSnapshot } }
   | { type: 'ACTIVE_TAB_UPDATED'; payload: { tabId: number; url: string; title: string } }
+  | { type: 'SCHEDULE_TRIGGERED'; payload: { workflowId: string; workflowName: string } }
+  | {
+      type: 'SCHEDULE_PROGRESS';
+      payload: {
+        workflowName: string;
+        steps: WorkflowStep[];
+        statuses: ('pending' | 'running' | 'awaiting' | 'completed' | 'failed' | 'skipped')[];
+        activeStepIndex: number | null;
+        result?: { ok: boolean; msg: string } | null;
+      };
+    }
   | { type: 'ROUTE_TO_ACTIVE_TAB'; payload: Exclude<PandaMessage, { type: 'ROUTE_TO_ACTIVE_TAB' }> };
 
 export interface PandaResponseMap {

@@ -107,3 +107,34 @@ export interface PageSnapshot {
   videos: { selector: string; currentTime: number; paused: boolean }[];
   inputs: { selector: string; value: string; isContentEditable?: boolean }[];
 }
+
+export type ScheduleKind = 'interval' | 'daily' | 'weekly';
+
+export interface QuickSendScheduleConfig {
+  appId: string;
+  recipient: string;
+  message: string;
+  subject?: string;
+  filePath?: string;
+}
+
+export interface WorkflowSchedule {
+  id: string;
+  /** 'recipe' (default) runs a saved workflow; 'quick_send' runs a Quick Send Message. */
+  source?: 'recipe' | 'quick_send';
+  workflowId: string;
+  workflowName: string;
+  quickSend?: QuickSendScheduleConfig;
+  kind: ScheduleKind;
+  /** Used when kind === 'interval' (e.g. 120 = every 2 hours). */
+  intervalMinutes?: number;
+  /** "HH:MM" 24-hour local time, used when kind === 'daily' | 'weekly'. */
+  time?: string;
+  /** Day indices (0 = Sun .. 6 = Sat), used when kind === 'weekly'. */
+  days?: number[];
+  /** If true, notify & prompt user to enter msg/file at trigger time; if false, run automatically in background. */
+  promptForInput: boolean;
+  enabled: boolean;
+  nextRunAt?: number;
+  lastRunAt?: number;
+}
