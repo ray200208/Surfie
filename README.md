@@ -47,7 +47,7 @@ Open `chrome://extensions` → enable **Developer mode** → **Load unpacked** �
 cd backend && pip install -r requirements.txt
 uvicorn main:app --reload --port 8000
 ```
-Exposes `/health`, `/api/compare/clarify`, `/api/compare/analyze`, and `/api/tts`. Offline deterministic fallbacks stay active automatically.
+Exposes `/health`, `/api/compare/clarify`, `/api/compare/analyze`. Offline deterministic fallbacks stay active automatically.
 
 ### 3. Activate Zero-Vim Intelligent Commit Hooks
 ```bash
