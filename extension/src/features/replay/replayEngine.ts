@@ -1,10 +1,10 @@
 import { sendToActiveTab, sendToTab, type ReplayStepResult } from '../../shared/messages';
 import { deleteWorkflowRecipe, saveAllWorkflowRecipes, saveWorkflowRecipe } from '../../shared/storage';
-import type { PageSnapshot, WorkflowRecipe, WorkflowStep } from '../../shared/types';
+import type { DailyBriefingData, PageSnapshot, WorkflowRecipe, WorkflowStep } from '../../shared/types';
 
 export type StepStatus = 'pending' | 'running' | 'awaiting' | 'completed' | 'failed' | 'skipped';
 
-const HIGH_STAKES = /(submit|send\b|place\s*order|checkout|pay\b|pay\s*now|buy\s*now|confirm\s*order|purchase|book\s*now|finali[sz]e)/i;
+const HIGH_STAKES = /(submit|send\b|hand\s*in|turn\s*in|resubmit|place\s*order|checkout|pay\b|pay\s*now|buy\s*now|confirm\s*order|purchase|book\s*now|finali[sz]e)/i;
 const SENSITIVE = /(password|passwd|pwd|otp|cvv|cvc|pin\b|card.?number)/i;
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -233,23 +233,38 @@ export async function uploadFileViaDebugger(
   try {
     await chrome.debugger.attach(target, '1.3');
     attached = true;
-    const doc = (await chrome.debugger.sendCommand(target, 'DOM.getDocument', { depth: -1 })) as {
-      root?: { nodeId?: number };
-    };
-    if (!doc?.root?.nodeId) {
-      throw new Error('Failed to retrieve DOM document root via chrome.debugger.');
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const doc = (await chrome.debugger.sendCommand(target, 'DOM.getDocument', { depth: -1, pierce: true })) as {
+          root?: { nodeId?: number };
+        };
+        if (!doc?.root?.nodeId) {
+          throw new Error('Failed to retrieve DOM document root via chrome.debugger.');
+        }
+        const found = (await chrome.debugger.sendCommand(target, 'DOM.querySelector', {
+          nodeId: doc.root.nodeId,
+          selector,
+        })) as { nodeId?: number };
+        if (!found?.nodeId) {
+          throw new Error(`File input not found for selector "${selector}".`);
+        }
+        await chrome.debugger.sendCommand(target, 'DOM.setFileInputFiles', {
+          nodeId: found.nodeId,
+          files: [filePath],
+        });
+        return;
+      } catch (err) {
+        lastErr = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (attempt < 2 && /Could not find node with given id|not found/i.test(msg)) {
+          await sleep(400);
+          continue;
+        }
+        throw err;
+      }
     }
-    const found = (await chrome.debugger.sendCommand(target, 'DOM.querySelector', {
-      nodeId: doc.root.nodeId,
-      selector,
-    })) as { nodeId?: number };
-    if (!found?.nodeId) {
-      throw new Error(`File input not found for selector "${selector}".`);
-    }
-    await chrome.debugger.sendCommand(target, 'DOM.setFileInputFiles', {
-      nodeId: found.nodeId,
-      files: [filePath],
-    });
+    throw lastErr;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     throw new Error(`File upload failed: ${msg}`);
@@ -522,6 +537,69 @@ export async function sendStepToTab(
     await nextTabEvent(400);
   }
   return { ok: false, status: 'not_found', error: lastErr };
+}
+
+/**
+ * Open one unfocused background window, read Today's Schedule (Google Calendar),
+ * Weather Today (Google), and Assignment Deadlines (Google Classroom), then close it.
+ */
+export async function runDailyBriefing(
+  onProgress?: (msg: string, stepIdx?: number) => void
+): Promise<DailyBriefingData> {
+  const win = await chrome.windows.create({
+    url: 'https://www.google.com/search?q=weather',
+    focused: false,
+    width: 1120,
+    height: 820,
+  });
+  const tabId = win?.tabs?.[0]?.id;
+  const winId = win?.id;
+  if (!tabId) throw new Error('Could not open background window for Daily Briefing.');
+
+  const scrapeUrl = async (
+    url: string,
+    source: 'calendar' | 'weather' | 'classroom',
+    label: string,
+    stepIdx: number
+  ): Promise<string[]> => {
+    onProgress?.(`Checking ${label}…`, stepIdx);
+    await chrome.tabs.update(tabId, { url });
+    await nextTabEvent(600);
+    await waitForTabLoaded(tabId, 12000);
+    await sleep(1600); // let SPA / Calendar / Classroom hydrate
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        const res = await sendToTab(tabId, { type: 'SCRAPE_BRIEFING', payload: { source } });
+        if (res.items.length > 0 || attempt === 3) return res.items;
+      } catch {
+        /* content script still loading */
+      }
+      await sleep(700);
+    }
+    return [];
+  };
+
+  try {
+    const weatherItems = await scrapeUrl('https://www.google.com/search?q=weather', 'weather', 'Weather', 0);
+    const scheduleItems = await scrapeUrl('https://calendar.google.com/calendar/u/0/r/day', 'calendar', "Today's Schedule", 1);
+    const assignedItems = await scrapeUrl('https://classroom.google.com/u/0/a/not-turned-in/all', 'classroom', 'Assignment Deadlines', 2);
+    const missingItems = await scrapeUrl('https://classroom.google.com/u/0/a/missing/all', 'classroom', 'Missing Assignments', 2);
+    const deadlineItems = [
+      ...missingItems.map((m) => `[MISSING] ${m}`),
+      ...assignedItems,
+    ];
+
+    return {
+      schedule: scheduleItems,
+      weather: weatherItems.length ? weatherItems.join('\n') : 'Unavailable (check Google Weather)',
+      deadlines: deadlineItems,
+      capturedAt: Date.now(),
+    };
+  } finally {
+    if (winId !== undefined) {
+      chrome.windows.remove(winId).catch(() => { /* already closed */ });
+    }
+  }
 }
 
 /** Send REPLAY_STEP; only retries when the content script isn't reachable yet (page still loading). */

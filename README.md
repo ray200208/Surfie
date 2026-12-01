@@ -1,60 +1,59 @@
-# Surfie — Zero-Trust Chrome Extension & Visual Web Co-Pilot
+# Surfie — Zero-Trust Chrome MV3 Co-Pilot
 
 > Built by **Team PandaPilot** (SSN College of Engineering • Team ID: `e17b46ca`) for **wHACKiest 2026 — Track 2: Beyond the Browser**.
 
-**Detected Project Profile:** Chrome Extension (Manifest V3), AI / LLM Agent Backend, Interactive Visual Web App, Developer Workflow Automation
+**Detected Profile:** Chrome MV3 Extension • FastAPI AI Backend • Visual Comparison Whiteboard • Developer Workflow Automation
 
-## Why Surfie?
+## What It Solves
 
-Surfie runs directly inside Google Chrome (Manifest V3 Side Panel + Shadow DOM) instead of forcing users into a standalone AI browser. It unifies four daily web workflows inside a **4-Layer Cheapest-First Engine** (`Layer A: Structured` → `Layer B: Cached Replay` → `Layer C: Viewport DOM` → `Layer D: Vision Fallback`) with **Zero-Trust Reader/Actor isolation**.
+Everyday web tasks—comparing confusing pricing tabs, filling repetitive college/scholarship portals, and repeating weekly LMS uploads—either drown users in clutter or force them to trust cloud AI browsers with their logged-in sessions and personal data. **Surfie** runs directly inside Chrome's Side Panel so users keep their browser, logins, and privacy.
 
-## Core Capabilities
+## Architecture
 
-| Mode | Capability | Privacy & Cost Guarantee |
-| :--- | :--- | :--- |
-| **Mode 1 — Spotlight & Discovery** | Shadow DOM Guided Spotlight + Paywall Alert | Layer A structured scan (`0 Tokens`) + Read-Aloud |
-| **Mode 2 — Compare Whiteboard** | `@xyflow/react` Mind Map across live tabs + deterministic true-cost & dark-pattern checks | Untrusted Reader prompt-injection quarantine + zero-LLM arithmetic |
-| **Mode 3 — Forms & Focus Mode** | Local College/Personal Persona Vault, Focus Mode cards, EN/HI/TA Web Speech voice fill | `0 Bytes PII` sent to cloud; passwords/OTPs hard-locked |
-| **Mode 4 — Cached Replay** | Cross-tab workflow recording, local replay, scheduling & Pre-Submit Safety Gate | `₹0 Tokens` replay + Just-in-Time button-mutation abort |
+Surfie combines a **Chrome Extension (Manifest V3)** with a stateless **FastAPI + Pydantic firewall** and a **4-Layer Cheapest-First Engine**:
 
-## Repository Architecture
+1. **Layer A — Structured (0 Tokens):** JSON-LD, DOM metadata, deterministic true-cost math (`backend/true_cost.py`), and dark-pattern/prompt-injection scanning.
+2. **Layer B — Cached Replay (0 Tokens):** Local cross-tab workflow recipes (`extension/src/features/replay/`) replayed without LLM calls.
+3. **Layer C — Viewport DOM:** Compact visible interactive DOM extraction for Focus Mode form guidance and Gemini Flash comparison synthesis.
+4. **Layer D — Vision Fallback:** Reserved strictly for canvas/unlabeled controls.
 
-```text
-.
-├── src/                  # Round 1 interactive zero-backend web demo (Vercel)
-├── extension/            # Chrome Extension (Manifest V3: Side Panel, Service Worker, Content IIFE)
-├── backend/              # Stateless FastAPI + Pydantic firewall (Gemini Flash + ElevenLabs TTS)
-├── .githooks/            # Reusable wHACKiest intelligent commit classifier hook
-└── scripts/brownie/      # Commit classifier & personalized README generator
-```
+## Tech Stack
 
-## Backend API Endpoints (`backend/`)
+| Layer | Technologies |
+| :--- | :--- |
+| **Chrome Extension (MV3)** | React 19, TypeScript, Vite 6 (multi-entry + IIFE content script), Tailwind CSS v4, Shadow DOM |
+| **Visual Whiteboard** | `@xyflow/react`, `lucide-react`, deterministic true-cost engine |
+| **Voice & Read-Aloud** | Web Speech API (`en-IN`, `hi-IN`, `ta-IN`) + ElevenLabs Multilingual v2 (`/api/tts` with browser fallback) |
+| **Stateless AI Backend** | Python, FastAPI, Pydantic v2, Google Gemini (`google-genai`), `httpx` |
+| **Developer Automation** | Zero-Vim `.githooks/` commit classifier + secret guard + GitHub Actions README sync |
 
-- `GET /health` — Service health, Gemini & ElevenLabs configuration status
-- `POST /api/compare/clarify` — Prompt-specific clarifying questions & allowlisted site suggestions
-- `POST /api/compare/analyze` — Untrusted-reader extraction + deterministic `true_cost.py` ranking
-- `POST /api/tts` — Multilingual ElevenLabs Read-Aloud (`en`, `hi`, `ta`) with automatic browser fallback
+## Security & Privacy
 
-## Quick Start
+- **Reader / Actor Isolation:** Untrusted page text is stripped of hidden prompt injections (`display:none` quarantine) before reaching trusted UI or ranking logic.
+- **Zero-Leak Local Persona Vault:** College and Personal personas live strictly in `chrome.storage.local`; passwords, OTPs, and card fields are hard-locked for human hand-off.
+- **Just-in-Time Pre-Submit Safety Gate:** High-stakes clicks pause for confirmation and re-verify the live button label milliseconds before clicking, aborting immediately if the page mutated.
+- **Pre-Commit Secret Guard:** `.githooks/pre-commit` blocks accidental `.env` or API key commits locally.
 
-### 1. Round 1 Interactive Web Demo
-```bash
-npm install && npm run dev
-```
+## Tailored Local Setup
 
-### 2. Chrome Extension (Manifest V3)
+### 1. Load the Chrome Extension (`extension/`)
 ```bash
 cd extension && npm install && npm run build
 ```
-Load `extension/dist` via `chrome://extensions` → **Developer mode** → **Load unpacked**.
+Open `chrome://extensions` → enable **Developer mode** → **Load unpacked** → select `extension/dist`.
 
-### 3. FastAPI Backend (Optional — Offline Fallbacks Built In)
+### 2. Run the Stateless FastAPI Backend (`backend/`, optional)
 ```bash
 cd backend && pip install -r requirements.txt
 uvicorn main:app --reload --port 8000
 ```
+Exposes `/health`, `/api/compare/clarify`, `/api/compare/analyze`. Offline deterministic fallbacks stay active automatically.
 
-### 4. Developer Automation (Brownie Challenge 1)
+### 3. Activate Zero-Vim Intelligent Commit Hooks
 ```bash
 python scripts/brownie/install_hooks.py
 ```
+
+## Recent Progress (Live Commit Changelog)
+
+- Initial repository setup and core architecture milestones committed on `main`.

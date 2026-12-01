@@ -1,4 +1,5 @@
 import { getSensitiveFieldReason, isOtpInputMetadata } from '../features/forms/focus/fieldSafety';
+import { matchOptionByValueOrLabel } from '../features/forms/focus/optionMatch';
 import type {
   FocusFillFieldsRequest,
   FocusFillFieldsResponse,
@@ -16,6 +17,54 @@ function isSelect(el: Element): el is HTMLSelectElement {
 
 function isTextArea(el: Element): el is HTMLTextAreaElement {
   return el.tagName.toLowerCase() === 'textarea';
+}
+
+function isAriaRole(el: Element, role: 'radio' | 'checkbox'): el is HTMLElement {
+  return el instanceof HTMLElement && el.getAttribute('role')?.toLowerCase() === role;
+}
+
+function isElementHidden(el: Element): boolean {
+  try {
+    const style = el.ownerDocument.defaultView?.getComputedStyle(el);
+    if (style?.display === 'none' || style?.visibility === 'hidden') return true;
+  } catch {
+    return false;
+  }
+  const rect = el.getBoundingClientRect();
+  return rect.width === 0 && rect.height === 0;
+}
+
+function activateToggle(el: HTMLElement): void {
+  if (isInput(el) && isElementHidden(el)) {
+    const root = el.getRootNode();
+    if (el.id && (root instanceof Document || root instanceof ShadowRoot)) {
+      try {
+        const label = root.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+        if (label instanceof HTMLElement && !isElementHidden(label)) {
+          label.click();
+          return;
+        }
+      } catch {
+        // Fall through to wrapping label or direct click.
+      }
+    }
+    const wrapping = el.closest('label');
+    if (wrapping instanceof HTMLElement && !isElementHidden(wrapping)) {
+      wrapping.click();
+      return;
+    }
+  }
+  el.click();
+}
+
+function isToggleChecked(el: Element): boolean {
+  if (isInput(el)) return el.checked;
+  return el.getAttribute('aria-checked') === 'true';
+}
+
+function toggleValue(el: Element): string {
+  if (isInput(el)) return el.value;
+  return el.getAttribute('data-value') ?? el.getAttribute('value') ?? el.textContent?.trim() ?? '';
 }
 
 function getRoots(root: Document | ShadowRoot, visited: Set<Document | ShadowRoot> = new Set()): (Document | ShadowRoot)[] {
@@ -136,12 +185,65 @@ function dispatch(el: Element, eventName: 'input' | 'change'): void {
   el.dispatchEvent(new EventConstructor(eventName, { bubbles: true }));
 }
 
+const MONTH_SHORT_NAMES = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+];
+
+function formatDateForTargetInput(el: HTMLInputElement | HTMLTextAreaElement, rawValue: string): string {
+  const isoMatch = rawValue.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!isoMatch) return rawValue;
+  const [, yyyy, mm, dd] = isoMatch;
+
+  if (isInput(el) && (el.getAttribute('type') ?? '').toLowerCase() === 'date') {
+    return `${yyyy}-${mm}-${dd}`;
+  }
+
+  const hintSource = [
+    el.getAttribute('data-format') ?? '',
+    el.getAttribute('placeholder') ?? '',
+    el.getAttribute('pattern') ?? '',
+    el.getAttribute('aria-label') ?? '',
+    el.getAttribute('title') ?? '',
+    labelFor(el),
+  ].join(' ');
+
+  const yy = yyyy.slice(-2);
+  const monthIndex = Number(mm) - 1;
+  const mmm = MONTH_SHORT_NAMES[monthIndex] ?? mm;
+
+  if (/yyyy\s*\/\s*mm\s*\/\s*dd/i.test(hintSource)) return `${yyyy}/${mm}/${dd}`;
+  if (/yyyy\s*-\s*mm\s*-\s*dd/i.test(hintSource)) return `${yyyy}-${mm}-${dd}`;
+  if (/yyyy\s*\.\s*mm\s*\.\s*dd/i.test(hintSource)) return `${yyyy}.${mm}.${dd}`;
+  if (/mm\s*\/\s*dd\s*\/\s*yyyy/i.test(hintSource)) return `${mm}/${dd}/${yyyy}`;
+  if (/mm\s*-\s*dd\s*-\s*yyyy/i.test(hintSource)) return `${mm}-${dd}-${yyyy}`;
+  if (/mm\s*\.\s*dd\s*\.\s*yyyy/i.test(hintSource)) return `${mm}.${dd}.${yyyy}`;
+  if (/dd\s*-\s*mmm\s*-\s*yyyy/i.test(hintSource)) return `${dd}-${mmm}-${yyyy}`;
+  if (/dd\s+mmm\s+yyyy/i.test(hintSource)) return `${dd} ${mmm} ${yyyy}`;
+  if (/dd\s*-\s*mm\s*-\s*yyyy/i.test(hintSource)) return `${dd}-${mm}-${yyyy}`;
+  if (/dd\s*\.\s*mm\s*\.\s*yyyy/i.test(hintSource)) return `${dd}.${mm}.${yyyy}`;
+  if (/dd\s*\/\s*mm\s*\/\s*yy\b/i.test(hintSource)) return `${dd}/${mm}/${yy}`;
+  if (/dd\s*-\s*mm\s*-\s*yy\b/i.test(hintSource)) return `${dd}-${mm}-${yy}`;
+  if (/dd\s*\/\s*mm\s*\/\s*yyyy/i.test(hintSource)) return `${dd}/${mm}/${yyyy}`;
+
+  // Pattern regex hints like \d{2}-\d{2}-\d{4} or \d{4}-\d{2}-\d{2}
+  const pattern = el.getAttribute('pattern') ?? '';
+  if (/\\d\{4\}-\\d\{2\}-\\d\{2\}/.test(pattern)) return `${yyyy}-${mm}-${dd}`;
+  if (/\\d\{2\}-\\d\{2\}-\\d\{4\}/.test(pattern)) return `${dd}-${mm}-${yyyy}`;
+  if (/\\d\{2\}\/\\d\{2\}\/\\d\{4\}/.test(pattern)) return `${dd}/${mm}/${yyyy}`;
+
+  // Default for text-based DOB/date inputs without an explicit format hint
+  return `${dd}/${mm}/${yyyy}`;
+}
+
 function setNativeValue(el: HTMLInputElement | HTMLTextAreaElement, value: string): void {
+  el.focus();
   const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')?.set;
   if (setter) setter.call(el, value);
   else el.value = value;
   dispatch(el, 'input');
   dispatch(el, 'change');
+  el.blur();
 }
 
 function normalize(value: string): string {
@@ -149,20 +251,32 @@ function normalize(value: string): string {
 }
 
 function selectedTargetOption(select: HTMLSelectElement, value: string): HTMLOptionElement | undefined {
-  const normalizedValue = normalize(value);
-  return Array.from(select.options).find((option) => normalize(option.value) === normalizedValue) ??
-    Array.from(select.options).find((option) => normalize(option.textContent ?? '') === normalizedValue);
+  const candidates = Array.from(select.options).map((option) => ({
+    value: option.value,
+    label: option.textContent?.trim() ?? option.value,
+    option,
+  }));
+  return matchOptionByValueOrLabel(candidates, value)?.option;
 }
 
 function splitValues(value: string): string[] {
   return value === '' ? [] : value.split('\n').filter(Boolean);
 }
 
-function getOptionControl(item: FocusFillItem, value: string): HTMLInputElement | undefined {
+function getOptionControl(item: FocusFillItem, value: string): HTMLElement | undefined {
   const optionSelector = item.optionSelectors?.[value];
-  const bySelector = optionSelector ? queryAcrossRoots(optionSelector).find(isInput) : undefined;
+  const bySelector = optionSelector
+    ? queryAcrossRoots(optionSelector).find((el): el is HTMLElement => isInput(el) || isAriaRole(el, 'radio') || isAriaRole(el, 'checkbox'))
+    : undefined;
   if (bySelector) return bySelector;
-  return queryAcrossRoots(item.selector).filter(isInput).find((input) => normalize(input.value) === normalize(value));
+  const controls = queryAcrossRoots(item.selector)
+    .filter((el): el is HTMLElement => isInput(el) || isAriaRole(el, 'radio') || isAriaRole(el, 'checkbox'));
+  const mapped = controls.map((el) => ({
+    value: toggleValue(el),
+    label: labelFor(el) || el.textContent?.trim() || toggleValue(el),
+    el,
+  }));
+  return matchOptionByValueOrLabel(mapped, value)?.el;
 }
 
 function fillItem(item: FocusFillItem): string | { selector: string; reason: string } {
@@ -187,17 +301,32 @@ function fillItem(item: FocusFillItem): string | { selector: string; reason: str
     if (!control || (!isInput(control) && !isTextArea(control))) {
       return { selector: item.selector, reason: 'field type changed since scan' };
     }
+    const targetValue = formatDateForTargetInput(control, item.value);
     const currentValue = control.value;
-    if (currentValue !== '' && currentValue !== item.value) {
+    if (!item.allowOverwrite && currentValue !== '' && currentValue !== targetValue) {
       return { selector: item.selector, reason: 'page already has a value' };
     }
-    if (currentValue !== item.value) setNativeValue(control, item.value);
+    if (currentValue !== targetValue) setNativeValue(control, targetValue);
+    // Read-back verification: ensure frameworks/masks actually kept the value.
+    if (normalize(control.value) !== normalize(targetValue) && control.value === '') {
+      return { selector: item.selector, reason: 'value did not stick — please fill manually' };
+    }
     return item.selector;
   }
 
   if (item.kind === 'select' || item.kind === 'multiselect') {
     const control = controls.find(isSelect);
-    if (!control) return { selector: item.selector, reason: 'field type changed since scan' };
+    if (!control) {
+      const optionSelector = item.optionSelectors?.[item.value];
+      const customOption = optionSelector
+        ? queryAcrossRoots(optionSelector).find((el): el is HTMLElement => el instanceof HTMLElement)
+        : undefined;
+      if (customOption) {
+        customOption.click();
+        return item.selector;
+      }
+      return { selector: item.selector, reason: 'custom dropdown — please select manually' };
+    }
     const targets = item.kind === 'multiselect' ? splitValues(item.value) : [item.value];
     const targetOptions = targets.map((value) => selectedTargetOption(control, value));
     if (targetOptions.some((option) => option === undefined)) {
@@ -207,54 +336,84 @@ function fillItem(item: FocusFillItem): string | { selector: string; reason: str
     const selectedValues = Array.from(control.selectedOptions)
       .map((option) => option.value)
       .filter((value) => value !== '');
-    if (selectedValues.length > 0 &&
+    if (!item.allowOverwrite && selectedValues.length > 0 &&
         (selectedValues.length !== desiredValues.size || selectedValues.some((value) => !desiredValues.has(value)))) {
       return { selector: item.selector, reason: 'page already has a value' };
     }
+    control.focus();
     for (const option of Array.from(control.options)) option.selected = desiredValues.has(option.value);
+    dispatch(control, 'input');
     dispatch(control, 'change');
+    control.blur();
+
+    // Read-back verification
+    const actualSelected = new Set(Array.from(control.selectedOptions).map((option) => option.value));
+    for (const desired of desiredValues) {
+      if (!actualSelected.has(desired)) {
+        return { selector: item.selector, reason: 'selection did not stick — please select manually' };
+      }
+    }
     return item.selector;
   }
 
   if (item.kind === 'checkbox') {
-    const control = controls.find(isInput);
-    if (!control || control.type.toLowerCase() !== 'checkbox') {
+    const control = controls.find((el): el is HTMLElement =>
+      (isInput(el) && el.type.toLowerCase() === 'checkbox') || isAriaRole(el, 'checkbox')
+    );
+    if (!control) {
       return { selector: item.selector, reason: 'field type changed since scan' };
     }
     const desired = item.value === 'true';
-    if (control.checked && !desired) return { selector: item.selector, reason: 'page already has a value' };
-    if (control.checked !== desired) control.click();
+    const checked = isToggleChecked(control);
+    if (!item.allowOverwrite && checked && !desired) return { selector: item.selector, reason: 'page already has a value' };
+    if (checked !== desired) activateToggle(control);
+    if (isToggleChecked(control) !== desired) {
+      return { selector: item.selector, reason: 'checkbox did not update — please click manually' };
+    }
     return item.selector;
   }
 
   if (item.kind === 'radio-group') {
     const target = getOptionControl(item, item.value);
-    if (!target || target.type.toLowerCase() !== 'radio') {
+    if (!target || !((isInput(target) && target.type.toLowerCase() === 'radio') || isAriaRole(target, 'radio'))) {
       return { selector: item.selector, reason: 'matching radio option was not found' };
     }
-    const selected = controls.filter(isInput).find((input) => input.type.toLowerCase() === 'radio' && input.checked);
-    if (selected && selected !== target) return { selector: item.selector, reason: 'page already has a value' };
-    if (!target.checked) target.click();
+    const selected = controls.find((el) =>
+      ((isInput(el) && el.type.toLowerCase() === 'radio') || isAriaRole(el, 'radio')) && isToggleChecked(el)
+    );
+    if (!item.allowOverwrite && selected && selected !== target) return { selector: item.selector, reason: 'page already has a value' };
+    if (!isToggleChecked(target)) activateToggle(target);
+    if (!isToggleChecked(target)) {
+      return { selector: item.selector, reason: 'radio choice did not stick — please select manually' };
+    }
     return item.selector;
   }
 
   if (item.kind === 'checkbox-group') {
-    const checkboxControls = controls.filter(isInput).filter((input) => input.type.toLowerCase() === 'checkbox');
-    const chosenValues = new Set(splitValues(item.value));
-    const selectedValues = checkboxControls.filter((input) => input.checked).map((input) => input.value);
-    if (selectedValues.length > 0 &&
-        (selectedValues.length !== chosenValues.size || selectedValues.some((value) => !chosenValues.has(value)))) {
-      return { selector: item.selector, reason: 'page already has a value' };
-    }
-    for (const value of chosenValues) {
+    const checkboxControls = controls.filter((el): el is HTMLElement =>
+      (isInput(el) && el.type.toLowerCase() === 'checkbox') || isAriaRole(el, 'checkbox')
+    );
+    const desiredList = splitValues(item.value);
+    const chosenTargets = new Set<HTMLElement>();
+    for (const value of desiredList) {
       const option = getOptionControl(item, value);
-      if (!option || option.type.toLowerCase() !== 'checkbox') {
+      if (!option || !((isInput(option) && option.type.toLowerCase() === 'checkbox') || isAriaRole(option, 'checkbox'))) {
         return { selector: item.selector, reason: 'matching checkbox option was not found' };
       }
+      chosenTargets.add(option);
+    }
+    const alreadyChecked = checkboxControls.filter(isToggleChecked);
+    if (!item.allowOverwrite && alreadyChecked.length > 0 &&
+        (alreadyChecked.length !== chosenTargets.size || alreadyChecked.some((el) => !chosenTargets.has(el)))) {
+      return { selector: item.selector, reason: 'page already has a value' };
     }
     for (const option of checkboxControls) {
-      const shouldBeChecked = chosenValues.has(option.value);
-      if (option.checked !== shouldBeChecked) option.click();
+      const shouldBeChecked = chosenTargets.has(option);
+      if (isToggleChecked(option) !== shouldBeChecked) activateToggle(option);
+    }
+    const readBackOk = checkboxControls.every((option) => isToggleChecked(option) === chosenTargets.has(option));
+    if (!readBackOk) {
+      return { selector: item.selector, reason: 'checkbox selection did not stick — please check manually' };
     }
     return item.selector;
   }

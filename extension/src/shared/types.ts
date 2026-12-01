@@ -1,4 +1,10 @@
-export type PandaMode = 'discovery' | 'compare' | 'forms' | 'replay';
+export type PandaMode =
+  | 'home'
+  | 'discovery'
+  | 'replay'
+  | 'compare'
+  | 'forms'
+  | 'parking_lot';
 
 export type ExecutionLayer =
   | 'LAYER_A_STRUCTURED'
@@ -6,7 +12,7 @@ export type ExecutionLayer =
   | 'LAYER_C_DOM'
   | 'LAYER_D_VISION';
 
-export type LanguageCode = 'EN' | 'HI' | 'TA';
+export type LanguageCode = 'EN' | 'HI' | 'TA' | 'TE';
 
 export type DomainType = 'college' | 'shopping' | 'portal' | 'general';
 
@@ -106,6 +112,13 @@ export interface PageSnapshot {
   scrollContainers?: { selector: string; scrollTop: number; scrollLeft: number }[];
   videos: { selector: string; currentTime: number; paused: boolean }[];
   inputs: { selector: string; value: string; isContentEditable?: boolean }[];
+}
+
+export interface DailyBriefingData {
+  schedule: string[];
+  weather: string;
+  deadlines: string[];
+  capturedAt: number;
 }
 
 export type ScheduleKind = 'interval' | 'daily' | 'weekly';

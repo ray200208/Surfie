@@ -2,11 +2,46 @@ export type CompareCategory = 'product' | 'service' | 'travel' | 'general';
 
 export type BillingCycle = 'one_time' | 'monthly' | 'quarterly' | 'annual';
 
-export type ComparePriority = 'balanced' | 'best_specs' | 'lowest_cost' | 'fewest_traps';
+export type ComparePriority = 'balanced' | 'best_specs' | 'lowest_cost' | 'best_rated';
+
+export type ScoreTier = 'high' | 'med' | 'low';
 
 export type CompareFlowStep = 'input' | 'clarify' | 'sites' | 'scanning' | 'whiteboard';
 
 export type CompareEntryMode = 'ask' | 'tabs' | 'history';
+
+export type SourcedField =
+  | 'basePrice'
+  | 'setupFee'
+  | 'shippingFee'
+  | 'tax'
+  | 'addon'
+  | 'rating'
+  | 'policy'
+  | 'name'
+  | `spec:${string}`;
+
+export interface FieldSource {
+  url: string;
+  selector: string;
+  snippet: string;
+  method: 'json-ld' | 'meta' | 'dom' | 'ai-verified' | 'ai-unverified' | 'computed';
+}
+
+export interface ProductListing {
+  title: string;
+  price: number;
+  priceText: string;
+  url: string;
+  rating?: string;
+}
+
+export interface SkippedSite {
+  domain: string;
+  url: string;
+  tabId: number | null;
+  reason: string;
+}
 
 export interface ScoreBreakdown {
   overall: number;
@@ -23,6 +58,14 @@ export interface ClarifyingQuestion {
   placeholder: string;
 }
 
+export interface DynamicWeights {
+  value: number;
+  specs: number;
+  fit: number;
+  trust: number;
+  reason: string;
+}
+
 export interface SiteCandidate {
   id: string;
   name: string;
@@ -30,6 +73,11 @@ export interface SiteCandidate {
   url: string;
   reason: string;
   defaultSelected: boolean;
+  brand?: string;
+  estimatedPrice?: number | null;
+  currency?: string;
+  fallbackUrls?: string[];
+  kind?: 'product' | 'site';
 }
 
 export interface DarkPatternFlag {
@@ -73,8 +121,11 @@ export interface RawTabExtraction {
   setupFee: number;
   taxPercent: number;
   billingCycle: BillingCycle;
-  scanStatus: 'ok' | 'limited' | 'error';
+  scanStatus: 'ok' | 'limited' | 'error' | 'blocked_popup' | 'search_only';
   scanNote?: string;
+  productUrl?: string;
+  listings?: ProductListing[];
+  sources?: Partial<Record<SourcedField, FieldSource>>;
 }
 
 export interface WhiteboardOption {
@@ -107,7 +158,11 @@ export interface WhiteboardOption {
   darkPatterns: DarkPatternFlag[];
   sourceSelector: string;
   badge: string;
+  productUrl?: string;
+  scanStatus?: RawTabExtraction['scanStatus'];
+  sources?: Partial<Record<SourcedField, FieldSource>>;
   scores?: ScoreBreakdown;
+  scoreReasons?: Record<'value' | 'specs' | 'fit' | 'trust', string>;
   verdictNote?: string;
   dealbreakerFlags?: string[];
   specScore?: number;
@@ -133,8 +188,11 @@ export interface CompareSessionState {
   options: WhiteboardOption[];
   recommendation: RecommendedDecision;
   priority?: ComparePriority;
+  dynamicWeights?: DynamicWeights;
+  searchProvider?: string;
   criteriaKeys?: string[];
   quarantinedInjections: QuarantinedInjection[];
+  skipped?: SkippedSite[];
   openedTabIds: number[];
   poweredBy: string;
   executionLayer: 'LAYER_A_STRUCTURED' | 'LAYER_C_DOM';
@@ -144,6 +202,7 @@ export interface CompareSessionState {
 export interface BackendHealth {
   online: boolean;
   geminiConfigured: boolean;
+  serperConfigured?: boolean;
   fastModel?: string;
   fallbackModels?: string[];
   liveOk?: boolean;

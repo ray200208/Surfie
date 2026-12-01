@@ -18,24 +18,39 @@ export type FocusFieldInputType =
   | 'radio'
   | 'multiselect';
 
+export const FOCUS_VAULT_KEYS = [
+  'fullName',
+  'email',
+  'phone',
+  'institution',
+  'usn',
+] as const;
+
 export type FocusVaultKey = Extract<
   keyof PersonaProfile,
-  'fullName' | 'email' | 'phone' | 'institution' | 'usn'
+  (typeof FOCUS_VAULT_KEYS)[number]
 >;
+
+export type NamePart = 'full' | 'first' | 'middle' | 'last';
 
 export interface FocusField {
   id: string;
   label: string;
+  question?: string;
   inputType: FocusFieldInputType;
   required: boolean;
   groupId: string;
   vaultKey?: FocusVaultKey;
+  namePart?: NamePart;
+  dateFormatHint?: string;
   options?: { value: string; label: string; selector?: string }[];
   consent?: boolean;
   value: string;
   source: FocusFieldSource | null;
   confidence: number;
   selector?: VisibleDomElement['selector'];
+  fingerprint?: string;
+  needsUserAttention?: boolean;
 }
 
 export interface FocusGroup {

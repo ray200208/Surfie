@@ -12,13 +12,20 @@ from fastapi.responses import Response
 
 import elevenlabs_service
 import gemini_service
+import serper_service
 from schemas import (
     AnalyzeRequest,
     AnalyzeResponse,
     ClarifyRequest,
     ClarifyResponse,
+    DiscoverRequest,
+    DiscoverResponse,
+    FormClassifyRequest,
+    FormClassifyResponse,
     NormalizedOption,
     RecommendedDecision,
+    SttRequest,
+    SttResponse,
     TtsRequest,
 )
 from true_cost import normalize_option_cost, rank_options
@@ -35,6 +42,7 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Voice-Provider", "X-Voice-Model"],
 )
 
 
@@ -51,15 +59,21 @@ def _parse_budget_from_answers(answers: dict[str, str]) -> float | None:
 
 def _parse_priority_from_answers(answers: dict[str, str]) -> str:
     joined = " ".join(answers.values()).lower()
-    if "trap" in joined or "hidden" in joined or "safe" in joined:
-        return "fewest_traps"
+    if (
+        "rating" in joined
+        or "rated" in joined
+        or "reviews" in joined
+        or "trap" in joined
+        or "hidden" in joined
+        or "safe" in joined
+    ):
+        return "best_rated"
     if (
         "spec" in joined
         or "quality" in joined
         or "comfort" in joined
         or "speed" in joined
         or "feature" in joined
-        or "rating" in joined
     ):
         return "best_specs"
     if "cheap" in joined or "lowest" in joined or "budget" in joined or "cost" in joined or "price" in joined:
@@ -72,7 +86,9 @@ def health(probe: bool = False) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "status": "ok",
         "geminiConfigured": gemini_service.is_gemini_configured(),
+        "serperConfigured": serper_service.is_serper_configured(),
         "elevenlabsConfigured": elevenlabs_service.is_elevenlabs_configured(),
+        "elevenlabsSupportedLanguages": sorted(elevenlabs_service.SUPPORTED_LANGUAGES),
         "keyMode": gemini_service.get_key_mode(),
         "fastModel": gemini_service.FAST_MODEL,
         "proModel": gemini_service.PRO_MODEL,
@@ -86,10 +102,58 @@ def health(probe: bool = False) -> dict[str, Any]:
 @app.post("/api/tts")
 def text_to_speech(req: TtsRequest) -> Response:
     try:
-        audio_bytes = elevenlabs_service.synthesize_speech(req.text, req.language)
-        return Response(content=audio_bytes, media_type="audio/mpeg")
+        audio_bytes, model_used = elevenlabs_service.synthesize_speech_with_meta(
+            req.text, req.language
+        )
+        return Response(
+            content=audio_bytes,
+            media_type="audio/mpeg",
+            headers={
+                "X-Voice-Provider": "elevenlabs",
+                "X-Voice-Model": model_used,
+            },
+        )
     except elevenlabs_service.ElevenLabsUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/stt", response_model=SttResponse)
+def speech_to_text(req: SttRequest) -> SttResponse:
+    try:
+        result = elevenlabs_service.transcribe_speech(
+            req.audio_base64,
+            mime_type=req.mime_type,
+            language=req.language,
+        )
+        return SttResponse(
+            text=result["text"] or "",
+            language_code=result.get("language_code"),
+            provider=result.get("provider") or "elevenlabs_scribe",
+        )
+    except elevenlabs_service.ElevenLabsUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/forms/classify", response_model=FormClassifyResponse)
+def classify_forms(req: FormClassifyRequest) -> FormClassifyResponse:
+    if not gemini_service.is_gemini_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="GEMINI_API_KEY not configured on backend; local rules active.",
+        )
+    started = time.perf_counter()
+    try:
+        res = gemini_service.classify_form_fields(req)
+        elapsed = time.perf_counter() - started
+        print(
+            f"[PandaPilot] /api/forms/classify ok ({len(req.fields)} fields) in {elapsed:.2f}s (model={res.powered_by})",
+            flush=True,
+        )
+        return res
+    except Exception as exc:
+        elapsed = time.perf_counter() - started
+        print(f"[PandaPilot] /api/forms/classify failed in {elapsed:.2f}s: {exc}", flush=True)
+        raise HTTPException(status_code=502, detail=f"Gemini form classify error: {exc}") from exc
 
 
 @app.post("/api/compare/clarify", response_model=ClarifyResponse)
@@ -112,6 +176,28 @@ def clarify_compare(req: ClarifyRequest) -> ClarifyResponse:
         elapsed = time.perf_counter() - started
         print(f"[PandaPilot] /api/compare/clarify failed in {elapsed:.2f}s: {exc}", flush=True)
         raise HTTPException(status_code=502, detail=f"Gemini clarify error: {exc}") from exc
+
+
+@app.post("/api/compare/discover", response_model=DiscoverResponse)
+def discover_compare(req: DiscoverRequest) -> DiscoverResponse:
+    if not gemini_service.is_gemini_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="GEMINI_API_KEY not configured on backend; client fallback active.",
+        )
+    started = time.perf_counter()
+    try:
+        res = gemini_service.discover_products(req)
+        elapsed = time.perf_counter() - started
+        print(
+            f"[PandaPilot] /api/compare/discover ok in {elapsed:.2f}s (provider={res.search_provider})",
+            flush=True,
+        )
+        return res
+    except Exception as exc:
+        elapsed = time.perf_counter() - started
+        print(f"[PandaPilot] /api/compare/discover failed in {elapsed:.2f}s: {exc}", flush=True)
+        raise HTTPException(status_code=502, detail=f"Product discovery error: {exc}") from exc
 
 
 @app.post("/api/compare/analyze", response_model=AnalyzeResponse)
@@ -201,8 +287,17 @@ def analyze_compare(req: AnalyzeRequest) -> AnalyzeResponse:
         options_as_dicts.append(opt_dict)
 
     priority = _parse_priority_from_answers(req.answers)
-    max_budget = _parse_budget_from_answers(req.answers)
-    rec = rank_options(options_as_dicts, priority=priority, max_budget=max_budget, answers=req.answers)
+    _, max_budget = gemini_service._extract_budget_range(req.prompt, req.answers)
+    if max_budget is None:
+        max_budget = _parse_budget_from_answers(req.answers)
+    dyn_weights = req.dynamic_weights.model_dump() if req.dynamic_weights else None
+    rec = rank_options(
+        options_as_dicts,
+        priority=priority,
+        max_budget=max_budget,
+        answers=req.answers,
+        dynamic_weights=dyn_weights,
+    )
 
     criteria_keys: list[str] = []
     for opt in options_as_dicts:
@@ -231,6 +326,7 @@ def analyze_compare(req: AnalyzeRequest) -> AnalyzeResponse:
         recommendation=RecommendedDecision.model_validate(rec),
         priority_used=priority,
         criteria_keys=criteria_keys,
+        dynamic_weights=req.dynamic_weights,
         powered_by=f"FastAPI + {used_model}",
         execution_layer="LAYER_C_DOM",
     )

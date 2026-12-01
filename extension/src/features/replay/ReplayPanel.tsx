@@ -20,15 +20,18 @@ import {
   Clock,
 } from 'lucide-react';
 import { sendToActiveTab, type PandaMessage } from '../../shared/messages';
-import { getVaultState } from '../../shared/storage';
+import { DAILY_BRIEFING_ID, getVaultState } from '../../shared/storage';
 import type {
+  DailyBriefingData,
   ExecutionLayer,
+  LanguageCode,
   ScheduleKind,
   WorkflowRecipe,
   WorkflowSchedule,
   WorkflowStep,
 } from '../../shared/types';
 import { ReadAloudButton } from '../../sidepanel/ReadAloudButton';
+import { VoiceInputButton } from '../../sidepanel/VoiceInputButton';
 import {
   DAY_LABELS,
   clearPendingTrigger,
@@ -50,6 +53,7 @@ import {
   openAppForExecution,
   focusTabWindow,
   restoreTabSnapshot,
+  runDailyBriefing,
   sendStepToTab,
   buildRecipe,
   isHighStakesStep,
@@ -68,14 +72,23 @@ import {
 } from './replayEngine';
 
 interface ReplayPanelProps {
+  language?: LanguageCode;
   onLayerChange: (layer: ExecutionLayer) => void;
   onReplayingChange?: (replaying: boolean) => void;
 }
 
 const RECORDED_ID = '__recorded__';
 const QUICK_ID = '__quick__';
+const VISIBLE_QUICK_APPS = MESSAGING_APPS.filter((a) =>
+  ['gmail', 'linkedin', 'instagram', 'gchat'].includes(a.id)
+);
 
-export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onReplayingChange }) => {
+export const ReplayPanel: React.FC<ReplayPanelProps> = ({
+  language = 'EN',
+  onLayerChange,
+  onReplayingChange,
+}) => {
+  const [quickVoiceStatus, setQuickVoiceStatus] = useState<string | null>(null);
   const [workflows, setWorkflows] = useState<WorkflowRecipe[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
@@ -126,6 +139,8 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
   const [schedDays, setSchedDays] = useState<number[]>([1, 5]);
   const [schedPrompt, setSchedPrompt] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [briefingLoading, setBriefingLoading] = useState(false);
+  const [briefing, setBriefing] = useState<DailyBriefingData | null>(null);
 
   const abortRef = useRef(false);
   const confirmResolverRef = useRef<((ok: boolean) => void) | null>(null);
@@ -267,6 +282,10 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
     setStepStatuses((prev) => prev.map((p, idx) => (idx === i ? s : p)));
 
   const handleStartReplay = async () => {
+    if (selectedId === DAILY_BRIEFING_ID) {
+      await handleRunDailyBriefing();
+      return;
+    }
     const steps = activeSteps;
     if (!steps.length || isReplaying) return;
 
@@ -655,6 +674,34 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
     setSchedules(next);
   };
 
+  const handleRunDailyBriefing = async () => {
+    if (briefingLoading || isReplaying) return;
+    setBriefingLoading(true);
+    setIsReplaying(true);
+    setBriefing(null);
+    setReplayResult(null);
+    setStepStatuses(['pending', 'pending', 'pending']);
+    setStatusNote('Starting Daily Briefing in background…');
+    try {
+      const data = await runDailyBriefing((msg, stepIdx) => {
+        setStatusNote(msg);
+        if (stepIdx !== undefined) {
+          setActiveStepIndex(stepIdx);
+          setStepStatuses([0, 1, 2].map((i) => (i < stepIdx ? 'completed' : i === stepIdx ? 'running' : 'pending')));
+        }
+      });
+      setStepStatuses(['completed', 'completed', 'completed']);
+      setBriefing(data);
+      setStatusNote('Daily Briefing ready.');
+      setReplayResult({ ok: true, msg: 'Daily Briefing completed (3 steps).' });
+    } catch (err) {
+      setReplayResult({ ok: false, msg: err instanceof Error ? err.message : 'Daily Briefing failed.' });
+    }
+    setActiveStepIndex(null);
+    setIsReplaying(false);
+    setBriefingLoading(false);
+  };
+
   const handleAbort = () => {
     abortRef.current = true;
     confirmResolverRef.current?.(false);
@@ -708,7 +755,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
         <div className="flex items-start justify-between gap-2">
           <div>
             <span className="text-[10px] font-bold uppercase tracking-wider text-[#331E6D]">
-              Mode 4 • Cached Replay
+              Automated Tasks
             </span>
             <h2 className="text-sm font-bold text-[#1E1B4B] mt-0.5">Saved Local Workflows</h2>
           </div>
@@ -752,7 +799,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
                 onChange={(e) => setQuickApp(e.target.value as MessagingAppId)}
                 className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D]"
               >
-                {MESSAGING_APPS.map((a) => (
+                {VISIBLE_QUICK_APPS.map((a) => (
                   <option key={a.id} value={a.id}>{a.label}</option>
                 ))}
               </select>
@@ -774,14 +821,29 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
                   className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D]"
                 />
               )}
-              <textarea
-                rows={3}
-                disabled={isReplaying}
-                value={quickMsg}
-                onChange={(e) => setQuickMsg(e.target.value)}
-                placeholder="Message (supports multiple lines / paragraphs)"
-                className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D] resize-y"
-              />
+              <div className="space-y-1">
+                <div className="flex items-start gap-1.5">
+                  <textarea
+                    rows={3}
+                    disabled={isReplaying}
+                    value={quickMsg}
+                    onChange={(e) => setQuickMsg(e.target.value)}
+                    placeholder="Message (supports multiple lines / paragraphs)"
+                    className="flex-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D] resize-y"
+                  />
+                  <VoiceInputButton
+                    language={language}
+                    compact
+                    onTranscript={(text) => setQuickMsg((prev) => (prev ? `${prev} ${text}` : text))}
+                    onStatusChange={setQuickVoiceStatus}
+                  />
+                </div>
+                {quickVoiceStatus && (
+                  <p className="text-[10px] font-medium text-[#331E6D] px-0.5 truncate">
+                    {quickVoiceStatus}
+                  </p>
+                )}
+              </div>
               <input
                 type="text"
                 disabled={isReplaying}
@@ -887,6 +949,53 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
           </button>
         </div>
 
+        {briefing && (
+          <div className="rounded-xl border border-[#331E6D] bg-white p-3 shadow-sm space-y-2 text-[11px]">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-[#331E6D]">Daily Briefing</span>
+              <button
+                type="button"
+                onClick={() => setBriefing(null)}
+                className="text-[10px] font-semibold text-[#64748B] hover:text-[#1E1B4B] cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+            <div className="space-y-1">
+              <div className="font-bold text-[#1E1B4B]">1. Today&apos;s Schedule:</div>
+              {briefing.schedule.length ? (
+                <ul className="list-disc pl-4 text-[#475569] space-y-0.5">
+                  {briefing.schedule.map((item, idx) => (
+                    <li key={`cal-${idx}`}>{item}</li>
+                  ))}
+                </ul>
+              ) : (
+                <div className="text-[#64748B] pl-2">No events found for today.</div>
+              )}
+            </div>
+            <div className="space-y-1">
+              <div className="font-bold text-[#1E1B4B]">2. Weather Today:</div>
+              <ul className="list-disc pl-4 text-[#475569] space-y-0.5">
+                {briefing.weather.split('\n').filter(Boolean).map((line, idx) => (
+                  <li key={`w-${idx}`}>{line}</li>
+                ))}
+              </ul>
+            </div>
+            <div className="space-y-1">
+              <div className="font-bold text-[#1E1B4B]">3. Assignment Deadlines:</div>
+              {briefing.deadlines.length ? (
+                <ul className="list-disc pl-4 text-[#475569] space-y-0.5">
+                  {briefing.deadlines.map((item, idx) => (
+                    <li key={`dl-${idx}`}>{item}</li>
+                  ))}
+                </ul>
+              ) : (
+                <div className="text-[#64748B] pl-2">No pending assignments found.</div>
+              )}
+            </div>
+          </div>
+        )}
+
         {createSchedOpen && (
           <div className="rounded-xl border border-[#331E6D]/30 bg-[#F3F0FF]/50 p-3 space-y-2">
             <div className="flex items-center justify-between">
@@ -907,7 +1016,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
                   schedSource === 'recipe' ? 'bg-[#331E6D] text-white font-bold' : 'text-[#475569]'
                 }`}
               >
-                Saved Recipe
+                Saved Workflow
               </button>
               <button
                 type="button"
@@ -943,7 +1052,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
                   onChange={(e) => setSchedQuickApp(e.target.value as MessagingAppId)}
                   className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D]"
                 >
-                  {MESSAGING_APPS.map((a) => (
+                  {VISIBLE_QUICK_APPS.map((a) => (
                     <option key={a.id} value={a.id}>{a.label}</option>
                   ))}
                 </select>
@@ -1102,7 +1211,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
                       {sc.workflowName}
                     </div>
                     <div className="text-[#64748B]">
-                      {sc.source === 'quick_send' ? 'Quick Send' : 'Recipe'} • {formatScheduleSummary(sc)} •{' '}
+                      {sc.source === 'quick_send' ? 'Quick Send' : 'Workflow'} • {formatScheduleSummary(sc)} •{' '}
                       {sc.promptForInput ? 'Prompt' : 'Auto-BG'}
                     </div>
                     <div className="mt-0.5 font-mono text-[10px] font-semibold text-[#331E6D]">
@@ -1147,7 +1256,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
                 value={recipeName}
                 onChange={(e) => setRecipeName(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && handleSave()}
-                placeholder="Recipe name, e.g. Search on Amazon"
+                placeholder="Workflow name, e.g. Search on Amazon"
                 className="flex-1 min-w-0 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D]"
               />
               <button
@@ -1316,6 +1425,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
 
         {activeSteps.length > 0 && (() => {
           let seenTargetClick = false;
+          const hasUploadStep = activeSteps.some((st) => st.action === 'upload');
           const customizable = activeSteps
             .map((s, idx) => {
               if (s.action === 'fill' && !isSensitiveStep(s)) {
@@ -1331,18 +1441,22 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
               }
               const isMessagingUrl = Boolean(s.url && /\/(messaging|messages|chat|dm)/i.test(s.url));
               const isPortalUrl = Boolean(s.url && /(lms|moodle|classroom|portal|assignment|course|submit)/i.test(s.url));
+              const isGenericControl =
+                /^(write a message|type a message|send|messaging|messages|close|attach|attach files|emoji|add or create|file|browse|upload|choose file|hand in|turn in|resubmit|submit|mark as done|classwork|stream|to-do|google apps|gmail|compose)$/i.test(
+                  (s.label || '').trim()
+                );
               if (
                 s.action === 'click' &&
                 !isHighStakesStep(s) &&
                 s.target?.role !== 'textbox' &&
-                !/write a message|type a message|send|messaging|messages|close|attach|emoji/i.test((s.label || '').trim()) &&
-                (Boolean(s.targetText) || (!seenTargetClick && (isMessagingUrl || isPortalUrl)))
+                !isGenericControl &&
+                (Boolean(s.targetText) || (!seenTargetClick && (isMessagingUrl || isPortalUrl || hasUploadStep)))
               ) {
                 seenTargetClick = true;
                 return {
                   idx,
                   kind: 'click' as const,
-                  fieldLabel: isMessagingUrl ? 'Recipient / User' : 'Target Item / Assignment',
+                  fieldLabel: isMessagingUrl ? 'Recipient / User' : 'Assignment / Target Item',
                   defaultVal: s.targetText || s.label || s.target?.text || '',
                 };
               }
@@ -1437,6 +1551,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
               </div>
               <ReadAloudButton
                 text={`Safety Gate confirmation required. High-stakes action: ${pendingConfirm.expectedLabel}. Confirm to execute or cancel to stop.`}
+                language={language}
                 compact
               />
             </div>
@@ -1461,12 +1576,13 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
 
         {replayResult && !isReplaying && (
           <div
-            className={`rounded-lg border px-3 py-2 text-[11px] font-medium ${replayResult.ok
+            className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[11px] font-medium ${replayResult.ok
               ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#065F46]'
               : 'border-[#FCA5A5] bg-[#FEF2F2] text-[#B91C1C]'
               }`}
           >
-            {replayResult.msg}
+            <span className="min-w-0 flex-1">{replayResult.msg}</span>
+            <ReadAloudButton text={replayResult.msg} language={language} compact />
           </div>
         )}
 

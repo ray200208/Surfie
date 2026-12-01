@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 CompareCategory = Literal["product", "service", "travel", "general"]
 BillingCycle = Literal["one_time", "monthly", "quarterly", "annual"]
-ComparePriority = Literal["balanced", "best_specs", "lowest_cost", "fewest_traps"]
+ComparePriority = Literal["balanced", "best_specs", "lowest_cost", "best_rated"]
 
 
 class ScoreBreakdown(BaseModel):
@@ -69,11 +69,49 @@ class TabSnapshotInput(BaseModel):
     price_selector: str = ""
 
 
+class DynamicWeights(BaseModel):
+    value: float = 0.30
+    specs: float = 0.30
+    fit: float = 0.25
+    trust: float = 0.15
+    reason: str = ""
+
+
+class ProductCandidate(BaseModel):
+    id: str
+    name: str
+    brand: str = ""
+    reason: str
+    estimated_price: float | None = None
+    currency: str = "INR"
+    domain: str
+    url: str
+    fallback_urls: list[str] = Field(default_factory=list)
+    default_selected: bool = False
+
+
+class DiscoverRequest(BaseModel):
+    prompt: str = Field(..., min_length=2, max_length=600)
+    category: CompareCategory = "general"
+    answers: dict[str, str] = Field(default_factory=dict)
+
+
+class DiscoverResponse(BaseModel):
+    normalized_goal: str
+    products: list[ProductCandidate]
+    weights: DynamicWeights
+    min_budget: float | None = None
+    max_budget: float | None = None
+    search_provider: str = "Gemini Search Grounding"
+    powered_by: str = "FastAPI + Gemini Flash"
+
+
 class AnalyzeRequest(BaseModel):
     prompt: str = Field(..., min_length=2, max_length=600)
     category: CompareCategory = "general"
     answers: dict[str, str] = Field(default_factory=dict)
     tabs: list[TabSnapshotInput] = Field(..., min_length=1)
+    dynamic_weights: DynamicWeights | None = None
 
 
 class NormalizedOption(BaseModel):
@@ -126,10 +164,59 @@ class AnalyzeResponse(BaseModel):
     recommendation: RecommendedDecision
     priority_used: ComparePriority = "balanced"
     criteria_keys: list[str] = Field(default_factory=list)
+    dynamic_weights: DynamicWeights | None = None
     powered_by: str = "FastAPI + Gemini Flash"
     execution_layer: str = "LAYER_C_DOM"
 
 
 class TtsRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=1200)
-    language: Literal["en", "hi", "ta"] | None = None
+    language: Literal["en", "hi", "ta", "te"] | None = None
+
+
+class SttRequest(BaseModel):
+    audio_base64: str = Field(..., min_length=16)
+    mime_type: str = Field(default="audio/webm", max_length=80)
+    language: Literal["en", "hi", "ta", "te"] | None = None
+
+
+class SttResponse(BaseModel):
+    text: str
+    language_code: str | None = None
+    provider: str = "elevenlabs_scribe"
+
+
+FormVaultKey = Literal["fullName", "email", "phone", "institution", "usn", "none"]
+FormLanguageCode = Literal["EN", "HI", "TA", "TE"]
+
+
+class FormFieldMetadataInput(BaseModel):
+    id: str = Field(..., min_length=1, max_length=80)
+    label: str = Field(default="", max_length=160)
+    nearby_text: str = Field(default="", max_length=300)
+    group_hint: str = Field(default="", max_length=120)
+    kind: str = Field(default="text", max_length=40)
+    input_type: str = Field(default="text", max_length=40)
+    autocomplete: str = Field(default="", max_length=80)
+    placeholder: str = Field(default="", max_length=160)
+    options: list[str] = Field(default_factory=list, max_length=20)
+
+
+class FormClassifyRequest(BaseModel):
+    language: FormLanguageCode = "EN"
+    page_title: str = Field(default="", max_length=160)
+    fields: list[FormFieldMetadataInput] = Field(..., min_length=1, max_length=80)
+
+
+class FormFieldClassification(BaseModel):
+    id: str
+    vault_key: FormVaultKey = "none"
+    clean_label: str = Field(default="", max_length=120)
+    group_title: str = Field(default="", max_length=60)
+    question: str = Field(default="", max_length=180)
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+
+
+class FormClassifyResponse(BaseModel):
+    results: list[FormFieldClassification]
+    powered_by: str = "FastAPI + Gemini Flash"

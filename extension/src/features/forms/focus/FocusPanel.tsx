@@ -7,8 +7,11 @@ import {
   getConfirmableValues,
   parseMulti,
 } from './plan';
-import type { FocusForm, FocusMode, FocusStep } from './types';
+import { matchOptionByValueOrLabel } from './optionMatch';
+import { parseSpokenDate } from './plainQuestion';
+import type { FocusField as FocusFieldModel, FocusForm, FocusMode, FocusStep } from './types';
 import type { LanguageCode } from '../../../shared/types';
+import { LANGUAGE_META, requestElevenLabsTts } from '../../../shared/voiceClient';
 import FocusField from './FocusField';
 import ReviewCard from './ReviewCard';
 import VoiceButton from './VoiceButton';
@@ -17,7 +20,13 @@ import { ReadAloudButton } from '../../../sidepanel/ReadAloudButton';
 export interface FocusPanelProps {
   form: FocusForm;
   isActive?: boolean;
+  initialLanguage?: LanguageCode;
+  onLanguageChange?: (language: LanguageCode) => void;
+  jumpToFieldId?: string | null;
+  onJumpHandled?: () => void;
+  onRefreshOptions?: () => void;
   onFormChange?: (form: FocusForm) => void;
+  onFieldCommit?: (field: FocusFieldModel, value: string) => void;
   onActiveFieldsChange?: (fieldIds: string[]) => void;
   onExit?: () => void;
   onConfirm?: (values: Record<string, string>) => void;
@@ -36,7 +45,13 @@ function isFieldAnswered(field: FocusForm['fields'][number]): boolean {
 export default function FocusPanel({
   form,
   isActive = true,
+  initialLanguage = 'EN',
+  onLanguageChange,
+  jumpToFieldId,
+  onJumpHandled,
+  onRefreshOptions,
   onFormChange,
+  onFieldCommit,
   onActiveFieldsChange,
   onExit,
   onConfirm,
@@ -44,13 +59,41 @@ export default function FocusPanel({
   const [localForm, setLocalForm] = useState(form);
   const [plan, setPlan] = useState(() => buildPlan(form));
   const [mode, setMode] = useState<FocusMode>(() => buildPlan(form).mode);
-  const [language, setLanguage] = useState<LanguageCode>('EN');
+  const [language, setLanguage] = useState<LanguageCode>(initialLanguage);
+  const [autoRead, setAutoRead] = useState(false);
   const [stepIndex, setStepIndex] = useState(0);
+  const [focusedFieldId, setFocusedFieldId] = useState<string | null>(null);
   const [temporaryEditFieldId, setTemporaryEditFieldId] = useState<string | null>(null);
   const [showingOriginal, setShowingOriginal] = useState(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const propFormRef = useRef(form);
   const lastEmittedFormRef = useRef<FocusForm | null>(null);
+  const autoAudioRef = useRef<HTMLAudioElement | null>(null);
+  const autoUrlRef = useRef<string | null>(null);
+  const autoAbortRef = useRef<AbortController | null>(null);
+
+  const stopAutoRead = useCallback(() => {
+    autoAbortRef.current?.abort();
+    autoAbortRef.current = null;
+    if (autoAudioRef.current) {
+      autoAudioRef.current.pause();
+      autoAudioRef.current.currentTime = 0;
+      autoAudioRef.current = null;
+    }
+    if (autoUrlRef.current) {
+      URL.revokeObjectURL(autoUrlRef.current);
+      autoUrlRef.current = null;
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+  }, []);
+
+  useEffect(() => () => stopAutoRead(), [stopAutoRead]);
+
+  useEffect(() => {
+    setLanguage(initialLanguage);
+  }, [initialLanguage]);
 
   useEffect(() => {
     if (form === lastEmittedFormRef.current) {
@@ -60,11 +103,16 @@ export default function FocusPanel({
     }
     if (form === propFormRef.current) return;
 
+    const isSameFormSession = form.id === propFormRef.current.id;
     propFormRef.current = form;
     const nextPlan = buildPlan(form, mode);
     setLocalForm(form);
     setPlan(nextPlan);
-    setStepIndex(0);
+    if (!isSameFormSession) {
+      setStepIndex(0);
+    } else {
+      setStepIndex((prev) => Math.max(0, Math.min(prev, Math.max(0, nextPlan.steps.length - 1))));
+    }
   }, [form, mode]);
 
   const currentStep: FocusStep = plan.steps[
@@ -79,8 +127,17 @@ export default function FocusPanel({
     ? fieldsById.get(temporaryEditFieldId)
     : undefined;
   const isTemporaryEditing = temporaryEditField !== undefined;
-  const activeFieldIds = isTemporaryEditing ? [temporaryEditField.id] : currentStep.fieldIds;
+  const focusedInStep =
+    focusedFieldId && currentStep.fieldIds.includes(focusedFieldId) ? focusedFieldId : null;
+  const activeFieldIds = isTemporaryEditing
+    ? [temporaryEditField.id]
+    : focusedInStep
+      ? [focusedInStep]
+      : currentStep.fieldIds.length > 0
+        ? [currentStep.fieldIds[0]]
+        : [];
   const visibleStepKey = `${stepKey}:${temporaryEditFieldId ?? ''}`;
+  const spotlightKey = `${visibleStepKey}:${activeFieldIds.join(',')}`;
   const autoFilledCount = plan.autoFilledFieldIds.length;
   const isLastStep = stepIndex >= plan.steps.length - 1;
   const requiredFieldsComplete =
@@ -93,6 +150,65 @@ export default function FocusPanel({
     stepFields.every((field) => !field.required);
   const progress = plan.steps.length === 0 ? 100 : ((stepIndex + 1) / plan.steps.length) * 100;
 
+  const stepReadAloudText = isTemporaryEditing
+    ? temporaryEditField.question || `Edit ${temporaryEditField.label}.`
+    : currentStep.kind === 'review'
+      ? `Review your answers for ${localForm.title} before confirming.`
+      : stepFields.length === 1 && stepFields[0].question
+        ? `Step ${stepIndex + 1} of ${plan.steps.length}. ${stepFields[0].question}`
+        : `Step ${stepIndex + 1} of ${plan.steps.length}: ${currentStep.title}. ${stepFields
+            .map((f) => f.question || f.label)
+            .join(' ')}`;
+
+  const speakAutomatically = useCallback(
+    async (text: string) => {
+      stopAutoRead();
+      const cleaned = text.trim();
+      if (!cleaned) return;
+
+      const fallbackSpeak = () => {
+        if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+        window.speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(cleaned);
+        utterance.lang = LANGUAGE_META[language]?.browserLocale ?? 'en-IN';
+        utterance.rate = 0.96;
+        window.speechSynthesis.speak(utterance);
+      };
+
+      const controller = new AbortController();
+      autoAbortRef.current = controller;
+      try {
+        const { blob } = await requestElevenLabsTts(cleaned, language, controller.signal);
+        if (controller.signal.aborted) return;
+        if (!blob) {
+          fallbackSpeak();
+          return;
+        }
+        const url = URL.createObjectURL(blob);
+        autoUrlRef.current = url;
+        const audio = new Audio(url);
+        autoAudioRef.current = audio;
+        audio.onended = () => stopAutoRead();
+        audio.onerror = () => {
+          stopAutoRead();
+          fallbackSpeak();
+        };
+        await audio.play();
+      } catch {
+        if (!controller.signal.aborted) fallbackSpeak();
+      }
+    },
+    [language, stopAutoRead]
+  );
+
+  useEffect(() => {
+    if (!autoRead || showingOriginal || !isActive) {
+      stopAutoRead();
+      return;
+    }
+    void speakAutomatically(stepReadAloudText);
+  }, [autoRead, isActive, showingOriginal, visibleStepKey, speakAutomatically, stepReadAloudText, stopAutoRead]);
+
   const handleStepChange = useCallback(
     (nextIndex: number) => {
       setStepIndex(Math.max(0, Math.min(nextIndex, plan.steps.length - 1)));
@@ -100,17 +216,28 @@ export default function FocusPanel({
     [plan.steps.length]
   );
 
+  const commitCurrentStepFields = useCallback(() => {
+    if (!onFieldCommit || currentStep.kind === 'review') return;
+    for (const field of stepFields) {
+      if (isFieldAnswered(field)) {
+        onFieldCommit(field, field.value);
+      }
+    }
+  }, [currentStep.kind, onFieldCommit, stepFields]);
+
   const advance = useCallback(() => {
     if (!requiredFieldsComplete) return;
+    commitCurrentStepFields();
     if (isLastStep) {
       onConfirm?.(getConfirmableValues(localForm));
       return;
     }
     handleStepChange(stepIndex + 1);
-  }, [handleStepChange, isLastStep, localForm, onConfirm, requiredFieldsComplete, stepIndex]);
+  }, [commitCurrentStepFields, handleStepChange, isLastStep, localForm, onConfirm, requiredFieldsComplete, stepIndex]);
 
   const confirm = () => {
     if (!canSubmit(buildReviewItems(localForm))) return;
+    stopAutoRead();
     onConfirm?.(getConfirmableValues(localForm));
   };
 
@@ -127,15 +254,34 @@ export default function FocusPanel({
   };
 
   const collapseToOriginal = useCallback(() => {
+    stopAutoRead();
     setShowingOriginal(true);
     onActiveFieldsChange?.([]);
-  }, [onActiveFieldsChange]);
+  }, [onActiveFieldsChange, stopAutoRead]);
+
+  useEffect(() => {
+    if (!jumpToFieldId) return;
+    const targetStepIdx = plan.steps.findIndex(
+      (step) => step.kind !== 'review' && step.fieldIds.includes(jumpToFieldId)
+    );
+    if (targetStepIdx >= 0) {
+      setTemporaryEditFieldId(null);
+      setStepIndex(targetStepIdx);
+      setFocusedFieldId(jumpToFieldId);
+    }
+    onJumpHandled?.();
+  }, [jumpToFieldId, onJumpHandled, plan.steps]);
 
   useEffect(() => {
     if (showingOriginal) return;
     headingRef.current?.focus();
+    setFocusedFieldId(null);
+  }, [showingOriginal, visibleStepKey]);
+
+  useEffect(() => {
+    if (showingOriginal) return;
     onActiveFieldsChange?.(activeFieldIds);
-  }, [showingOriginal, visibleStepKey, onActiveFieldsChange]);
+  }, [showingOriginal, spotlightKey, onActiveFieldsChange]);
 
   useEffect(() => {
     if (!isActive) return;
@@ -150,12 +296,25 @@ export default function FocusPanel({
   }, [collapseToOriginal, isActive, showingOriginal]);
 
   const updateField = (fieldId: string, value: string) => {
+    setFocusedFieldId(fieldId);
     const nextForm = applyFieldValue(localForm, fieldId, value, 'user');
     if (nextForm === localForm) return;
     setLocalForm(nextForm);
     if (onFormChange) {
       lastEmittedFormRef.current = nextForm;
       onFormChange(nextForm);
+    }
+    // Live-sync field to the webpage as the user enters/selects data so the page flows & updates live!
+    const updatedField = nextForm.fields.find((f) => f.id === fieldId);
+    if (
+      updatedField &&
+      onFieldCommit &&
+      (updatedField.inputType === 'select' ||
+        updatedField.inputType === 'radio' ||
+        updatedField.inputType === 'checkbox' ||
+        updatedField.inputType === 'multiselect')
+    ) {
+      onFieldCommit(updatedField, value);
     }
   };
 
@@ -170,80 +329,86 @@ export default function FocusPanel({
   const handleVoiceTranscript = (transcript: string) => {
     const targetField =
       temporaryEditField ??
-      stepFields.find((f) => f.inputType === 'text' || f.inputType === 'textarea') ??
+      stepFields.find((f) => !isFieldAnswered(f)) ??
       stepFields[0];
     if (!targetField) return;
+
+    if (targetField.inputType === 'date') {
+      const parsedDate = parseSpokenDate(transcript);
+      if (parsedDate) {
+        updateField(targetField.id, parsedDate);
+        return;
+      }
+    }
+
+    if (
+      (targetField.inputType === 'select' || targetField.inputType === 'radio') &&
+      targetField.options?.length
+    ) {
+      const matched = matchOptionByValueOrLabel(targetField.options, transcript);
+      if (matched) {
+        updateField(targetField.id, matched.value);
+        return;
+      }
+    }
+
     const existing = targetField.value.trim();
     const nextValue =
       targetField.inputType === 'textarea' && existing ? `${existing} ${transcript}` : transcript;
     updateField(targetField.id, nextValue);
   };
 
-  const stepReadAloudText = isTemporaryEditing
-    ? `Edit ${temporaryEditField.label}.`
-    : currentStep.kind === 'review'
-      ? `Review your answers for ${localForm.title} before confirming.`
-      : `Step ${stepIndex + 1} of ${plan.steps.length}: ${currentStep.title}. ${stepFields
-          .map((f) => f.label)
-          .join(', ')}.`;
-
   if (showingOriginal) {
     return (
-      <div className="flex items-center justify-between gap-3 rounded-xl border border-[#E2E8F0] bg-white px-4 py-3 shadow-xs">
-        <span className="text-xs font-semibold text-[#475569]">Viewing the original page</span>
+      <div className="flex items-center justify-between gap-3 rounded-xl border border-[#E2E8F0] bg-white px-4 py-3 shadow-sm">
+        <span className="text-xs font-semibold text-[#475569]">Viewing the webpage</span>
         <button
           type="button"
           onClick={() => setShowingOriginal(false)}
-          className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-bold text-[#331E6D] transition hover:bg-[#F8F9FC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40"
+          className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-bold text-[#331E6D] transition hover:bg-[#F3F0FF] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40"
         >
-          Return to Focus Mode
+          Back to guided filling
         </button>
       </div>
     );
   }
 
+  const unitLabel = mode === 'spotlight-only' ? 'Question' : 'Card';
+
   return (
-    <section className="space-y-3.5 rounded-xl bg-[#F8F9FC] text-[#1E1B4B]">
-      <header className="rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-xs">
-        <div className="flex items-start justify-between gap-3">
+    <section className="space-y-3 rounded-xl bg-[#F8F9FC] text-[#1E1B4B]">
+      <header className="space-y-3 rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-sm">
+        <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
-            <p className="text-[10px] font-bold uppercase tracking-wider text-[#331E6D]">Focus Mode</p>
+            <p className="text-[10px] font-bold uppercase tracking-wider text-[#331E6D]">Guided Filling</p>
             <h2 className="mt-0.5 truncate text-sm font-bold text-[#1E1B4B]">{localForm.title}</h2>
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <ReadAloudButton text={stepReadAloudText} language={language} compact />
-            <VoiceButton
-              language={language}
-              onLanguageChange={setLanguage}
-              onTranscript={handleVoiceTranscript}
-            />
-            {onExit && (
-              <button
-                type="button"
-                onClick={onExit}
-                className="rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#475569] transition hover:bg-[#F8F9FC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40"
-              >
-                Exit
-              </button>
-            )}
-          </div>
+          {onExit && (
+            <button
+              type="button"
+              onClick={() => {
+                stopAutoRead();
+                onExit();
+              }}
+              className="shrink-0 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#475569] transition hover:bg-[#F8F9FC] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40"
+            >
+              Exit
+            </button>
+          )}
         </div>
 
-        <div className="mt-3 flex items-center justify-between gap-2">
-          <span aria-live="polite" className="text-[11px] font-semibold text-[#475569]">
-            Step {stepIndex + 1} of {plan.steps.length}
-          </span>
-          <div className="inline-flex rounded-lg bg-[#F1F5F9] p-0.5" aria-label="Focus mode layout">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-y border-[#F1F5F9] py-2">
+          <div className="inline-flex rounded-lg bg-[#F1F5F9] p-0.5" aria-label="Filling layout">
             {([
               ['cards', 'Cards'],
-              ['spotlight-only', 'Spotlight'],
+              ['spotlight-only', 'One by one'],
             ] as const).map(([modeId, label]) => (
               <button
                 key={modeId}
                 type="button"
                 aria-pressed={mode === modeId}
                 onClick={() => changeMode(modeId)}
-                className={`rounded-md px-2.5 py-1 text-[10px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40 ${
+                className={`rounded-md px-2.5 py-1 text-[10px] font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40 ${
                   mode === modeId
                     ? 'bg-white text-[#331E6D] shadow-xs'
                     : 'text-[#475569] hover:text-[#1E1B4B]'
@@ -253,31 +418,64 @@ export default function FocusPanel({
               </button>
             ))}
           </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              aria-pressed={autoRead}
+              onClick={() => setAutoRead((prev) => !prev)}
+              title="Automatically read each question aloud"
+              className={`h-8 rounded-lg border px-2 text-[10px] font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40 ${
+                autoRead
+                  ? 'border-[#331E6D] bg-[#F3F0FF] text-[#331E6D]'
+                  : 'border-[#E2E8F0] bg-white text-[#475569] hover:border-[#331E6D]/40 hover:text-[#331E6D]'
+              }`}
+            >
+              {autoRead ? 'Auto-read: On' : 'Auto-read'}
+            </button>
+            <ReadAloudButton text={stepReadAloudText} language={language} compact />
+            <VoiceButton
+              language={language}
+              onLanguageChange={(next) => {
+                setLanguage(next);
+                onLanguageChange?.(next);
+              }}
+              onTranscript={handleVoiceTranscript}
+            />
+          </div>
         </div>
-        <div
-          className="mt-2 h-1.5 overflow-hidden rounded-full bg-[#E2E8F0]"
-          role="progressbar"
-          aria-label="Focus Mode progress"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={Math.round(progress)}
-        >
+
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span aria-live="polite" className="font-bold text-[#1E1B4B]">
+              {currentStep.kind === 'review' ? 'Final review' : `${unitLabel} ${stepIndex + 1} of ${plan.steps.length}`}
+            </span>
+            <button
+              type="button"
+              onClick={collapseToOriginal}
+              className="text-[10px] font-bold text-[#331E6D] underline-offset-2 hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40"
+            >
+              Peek at page
+            </button>
+          </div>
           <div
-            className="h-full rounded-full bg-[#331E6D] transition-[width] duration-200"
-            style={{ width: `${progress}%` }}
-          />
-        </div>
-        <div className="mt-2 flex items-center justify-between gap-2">
-          <p className="text-[10px] font-medium text-[#475569]">
-            {autoFilledCount} {autoFilledCount === 1 ? 'field' : 'fields'} auto-filled from your vault
-          </p>
-          <button
-            type="button"
-            onClick={collapseToOriginal}
-            className="text-[10px] font-bold text-[#331E6D] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40"
+            className="h-1.5 overflow-hidden rounded-full bg-[#E2E8F0]"
+            role="progressbar"
+            aria-label="Form filling progress"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(progress)}
           >
-            View original
-          </button>
+            <div
+              className="h-full rounded-full bg-[#331E6D] transition-[width] duration-200"
+              style={{ width: `${progress}%` }}
+            />
+          </div>
+          {autoFilledCount > 0 && (
+            <p className="text-[10px] font-semibold text-[#059669]">
+              {autoFilledCount} {autoFilledCount === 1 ? 'field' : 'fields'} filled automatically from your profile
+            </p>
+          )}
         </div>
       </header>
 
@@ -297,6 +495,8 @@ export default function FocusPanel({
             <div className="mt-3 space-y-3">
               <FocusField
                 field={temporaryEditField}
+                onFocus={() => setFocusedFieldId(temporaryEditField.id)}
+                onRefreshOptions={onRefreshOptions}
                 onChange={(value) => updateField(temporaryEditField.id, value)}
               />
               <div className="flex justify-end">
@@ -315,6 +515,8 @@ export default function FocusPanel({
               <FocusField
                 key={field.id}
                 field={field}
+                onFocus={() => setFocusedFieldId(field.id)}
+                onRefreshOptions={onRefreshOptions}
                 onChange={(value) => updateField(field.id, value)}
                 onEnter={index === stepFields.length - 1 && requiredFieldsComplete ? advance : undefined}
               />
