@@ -2090,6 +2090,11 @@ chrome.runtime.onMessage.addListener((message: PandaMessage, _sender, sendRespon
       restorePageSnapshot(message.payload.snapshot).then(sendResponse);
       return true;
     }
+    case 'SCRAPE_BRIEFING': {
+      if (!isTopFrame) return false;
+      scrapeBriefing(message.payload.source).then(sendResponse);
+      return true;
+    }
     default:
       return false;
   }

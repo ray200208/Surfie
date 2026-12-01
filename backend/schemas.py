@@ -3,11 +3,7 @@
 from __future__ import annotations
 
 from typing import Literal
-<<<<<<< HEAD
-from pydantic import BaseModel, ConfigDict, Field
-=======
-from pydantic import BaseModel, Field, field_validator
->>>>>>> origin/dev/integration
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 CompareCategory = Literal["product", "service", "travel", "general"]
 BillingCycle = Literal["one_time", "monthly", "quarterly", "annual"]

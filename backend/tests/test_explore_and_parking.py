@@ -15,9 +15,8 @@ if str(BACKEND_DIR) not in sys.path:
 
 import gemini_service  # noqa: E402
 import main  # noqa: E402
+import json
 from schemas import (  # noqa: E402
-    NavigateMatch,
-    NavigateResponse,
     ParkingCategorizeResponse,
     ParkingReminder,
 )
@@ -57,17 +56,21 @@ def test_explore_navigate_offline_fallback_ranks_matching_sections() -> None:
 
 
 def test_explore_navigate_semantic_response_with_mocked_gemini() -> None:
-    raw_gemini_json = NavigateResponse(
-        summary="Click Sign in to log into your account.",
-        matches=[
-            NavigateMatch(
-                selector="a#login-btn",
-                snippet="Sign in",
-                reason="Primary login action",
-                kind="action",
-            ),
-        ],
-    ).model_dump_json()
+    raw_gemini_json = json.dumps(
+        {
+            "summary": "Click Sign in to log into your account.",
+            "answer_found_here": True,
+            "matches": [
+                {
+                    "section_index": 0,
+                    "reason": "Primary login action",
+                    "snippet": "Sign in",
+                    "kind": "action",
+                }
+            ],
+            "links_to_inspect": [],
+        }
+    )
 
     with patch.object(gemini_service, "is_gemini_configured", return_value=True):
         with patch.object(gemini_service, "try_local_navigate", return_value=None):
