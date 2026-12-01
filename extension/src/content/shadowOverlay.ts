@@ -86,6 +86,31 @@ export function highlightElement(target: HighlightTarget): {
     }
   }
 
+  if (!matchedEl && target.textFallback) {
+    const needle = target.textFallback.replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 60);
+    if (needle.length >= 3) {
+      const textNodes = Array.from(
+        document.querySelectorAll('h1, h2, h3, h4, p, li, blockquote, a, button, span, div')
+      );
+      let bestMatch: Element | null = null;
+      let bestLen = Infinity;
+      for (const node of textNodes) {
+        if (node.closest(`#${SHADOW_HOST_ID}`)) continue;
+        const rect = node.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) continue;
+        const txt = (node.textContent ?? '').replace(/\s+/g, ' ').trim();
+        if (txt.toLowerCase().includes(needle) && txt.length < bestLen) {
+          bestMatch = node;
+          bestLen = txt.length;
+        }
+      }
+      if (bestMatch) {
+        matchedEl = bestMatch;
+        matchedSelector = 'text-fallback';
+      }
+    }
+  }
+
   if (!matchedEl) {
     return {
       ok: false,

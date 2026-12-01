@@ -185,8 +185,8 @@ export default function FocusPanel({
       : stepFields.length === 1 && stepFields[0].question
         ? `Step ${stepIndex + 1} of ${plan.steps.length}. ${stepFields[0].question}`
         : `Step ${stepIndex + 1} of ${plan.steps.length}: ${currentStep.title}. ${stepFields
-            .map((f) => f.question || f.label)
-            .join(' ')}`;
+          .map((f) => f.question || f.label)
+          .join(' ')}`;
 
   const speakAutomatically = useCallback(
     async (text: string) => {
@@ -463,11 +463,10 @@ export default function FocusPanel({
                 type="button"
                 aria-pressed={mode === modeId}
                 onClick={() => changeMode(modeId)}
-                className={`rounded-md px-2.5 py-1 text-[10px] font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40 ${
-                  mode === modeId
-                    ? 'bg-white text-[#331E6D] shadow-xs'
-                    : 'text-[#475569] hover:text-[#1E1B4B]'
-                }`}
+                className={`rounded-md px-2.5 py-1 text-[10px] font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40 ${mode === modeId
+                  ? 'bg-white text-[#331E6D] shadow-xs'
+                  : 'text-[#475569] hover:text-[#1E1B4B]'
+                  }`}
               >
                 {label}
               </button>
@@ -480,11 +479,10 @@ export default function FocusPanel({
               aria-pressed={autoRead}
               onClick={() => setAutoRead((prev) => !prev)}
               title="Automatically read each question aloud"
-              className={`h-8 rounded-lg border px-2 text-[10px] font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40 ${
-                autoRead
-                  ? 'border-[#331E6D] bg-[#F3F0FF] text-[#331E6D]'
-                  : 'border-[#E2E8F0] bg-white text-[#475569] hover:border-[#331E6D]/40 hover:text-[#331E6D]'
-              }`}
+              className={`h-8 rounded-lg border px-2 text-[10px] font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40 ${autoRead
+                ? 'border-[#331E6D] bg-[#F3F0FF] text-[#331E6D]'
+                : 'border-[#E2E8F0] bg-white text-[#475569] hover:border-[#331E6D]/40 hover:text-[#331E6D]'
+                }`}
             >
               {autoRead ? 'Auto-read: On' : 'Auto-read'}
             </button>
@@ -629,20 +627,20 @@ export default function FocusPanel({
               </div>
             </div>
           ) : (
-          <div className="mt-3 space-y-3">
-            {stepFields.map((field, index) => (
-              <FocusField
-                key={field.id}
-                field={field}
-                language={language}
-                onFocus={() => setFocusedFieldId(field.id)}
-                onRefreshOptions={onRefreshOptions}
-                onSaveCustomField={onSaveCustomField}
-                onChange={(value) => updateField(field.id, value)}
-                onEnter={index === stepFields.length - 1 && requiredFieldsComplete ? advance : undefined}
-              />
-            ))}
-          </div>
+            <div className="mt-3 space-y-3">
+              {stepFields.map((field, index) => (
+                <FocusField
+                  key={field.id}
+                  field={field}
+                  language={language}
+                  onFocus={() => setFocusedFieldId(field.id)}
+                  onRefreshOptions={onRefreshOptions}
+                  onSaveCustomField={onSaveCustomField}
+                  onChange={(value) => updateField(field.id, value)}
+                  onEnter={index === stepFields.length - 1 && requiredFieldsComplete ? advance : undefined}
+                />
+              ))}
+            </div>
           )}
         </div>
       )}

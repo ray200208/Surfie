@@ -1,24 +1,33 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Globe, ShieldCheck } from 'lucide-react';
 import type { PandaMessage } from '../shared/messages';
+import { getPendingParkingCapture } from '../shared/storage';
 import type { ExecutionLayer, LanguageCode, PandaMode } from '../shared/types';
 import { LANGUAGE_META, LANGUAGE_ORDER } from '../shared/voiceClient';
 import { PandaEmblem } from './PandaEmblem';
+import { FeatureErrorBoundary } from './FeatureErrorBoundary';
 import { HomePanel } from './HomePanel';
 import { DiscoveryPanel } from '../features/discovery/DiscoveryPanel';
 import { ComparePanel } from '../features/compare/ComparePanel';
 import { FormsPanel } from '../features/forms/FormsPanel';
 import { ReplayPanel } from '../features/replay/ReplayPanel';
-import { ParkingLotPanel } from '../features/parking-lot/ParkingLotPanel';
+import { ParkingPanel } from '../features/parking/ParkingPanel';
 import { getRecBuffer } from '../features/replay/replayEngine';
 
 const MODE_TITLES: Record<PandaMode, string> = {
   home: 'Surfie',
   discovery: 'Smart Navigate',
-  replay: 'Automated Tasks',
-  compare: 'Compare',
-  forms: 'Form Filling',
+  replay: 'Automate / Replay',
+  compare: 'Compare Tabs',
+  forms: 'Fill a Form',
   parking_lot: 'Idea Parking Lot',
+};
+
+const LAYER_LABELS: Record<ExecutionLayer, string> = {
+  LAYER_A_STRUCTURED: 'Structured',
+  LAYER_B_CACHED: 'Cached',
+  LAYER_C_DOM: 'DOM',
+  LAYER_D_VISION: 'Vision',
 };
 
 function hostnameFromUrl(url: string): string {
@@ -31,7 +40,7 @@ function hostnameFromUrl(url: string): string {
 
 export function App() {
   const [activeMode, setActiveMode] = useState<PandaMode>('home');
-  const [, setExecutionLayer] = useState<ExecutionLayer>('LAYER_A_STRUCTURED');
+  const [executionLayer, setExecutionLayer] = useState<ExecutionLayer>('LAYER_A_STRUCTURED');
   const [language, setLanguage] = useState<LanguageCode>('EN');
   const [activeUrl, setActiveUrl] = useState<string>('');
   const [activeTitle, setActiveTitle] = useState<string>('');
@@ -44,8 +53,12 @@ export function App() {
   const activeModeRef = useRef<PandaMode>(activeMode);
   activeModeRef.current = activeMode;
 
-  // Sync active tab metadata + resume Replay only if a recording is actively running
+  // Sync active tab metadata, open Parking Lot on right-click capture, or resume Replay
   useEffect(() => {
+    void getPendingParkingCapture().then((pending) => {
+      if (pending) setActiveMode('parking_lot');
+    });
+
     if (typeof chrome === 'undefined' || !chrome.tabs?.query) return;
 
     chrome.tabs.query({ active: true, currentWindow: true }, async (tabs) => {
@@ -64,6 +77,8 @@ export function App() {
       if (message?.type === 'ACTIVE_TAB_UPDATED') {
         setActiveUrl(message.payload.url);
         setActiveTitle(message.payload.title);
+      } else if (message?.type === 'PARKING_CAPTURE_READY') {
+        setActiveMode('parking_lot');
       }
     };
 
@@ -149,72 +164,84 @@ export function App() {
         </div>
       </header>
 
-      {/* Main Content (Panels stay mounted so background Compare/Replay tasks continue safely) */}
+      {/* Main Content (Panels stay mounted inside FeatureErrorBoundary so background Compare/Replay tasks continue safely) */}
       <main className="flex-1 overflow-y-auto p-4">
         <div className={activeMode === 'home' ? 'block' : 'hidden'}>
-          <HomePanel
-            language={language}
-            isCompareBusy={isCompareBusy}
-            onSelectMode={handleSelectMode}
-          />
+          <FeatureErrorBoundary featureName="Home Launcher">
+            <HomePanel
+              language={language}
+              isCompareBusy={isCompareBusy}
+              onSelectMode={handleSelectMode}
+            />
+          </FeatureErrorBoundary>
         </div>
 
         <div className={activeMode === 'discovery' ? 'block' : 'hidden'}>
-          <DiscoveryPanel
-            language={language}
-            incomingQuery={incomingNavQuery}
-            onConsumeIncomingQuery={clearIncomingNavQuery}
-            onLayerChange={(layer) => {
-              if (activeModeRef.current === 'discovery') setExecutionLayer(layer);
-            }}
-          />
+          <FeatureErrorBoundary featureName="Smart Navigate" onGoHome={() => setActiveMode('home')}>
+            <DiscoveryPanel
+              language={language}
+              incomingQuery={incomingNavQuery}
+              onConsumeIncomingQuery={clearIncomingNavQuery}
+              onLayerChange={(layer) => {
+                if (activeModeRef.current === 'discovery') setExecutionLayer(layer);
+              }}
+            />
+          </FeatureErrorBoundary>
         </div>
 
         <div className={activeMode === 'replay' ? 'block' : 'hidden'}>
-          <ReplayPanel
-            language={language}
-            onLayerChange={(layer) => {
-              if (activeModeRef.current === 'replay') setExecutionLayer(layer);
-            }}
-            onReplayingChange={(v) => {
-              isReplayingRef.current = v;
-            }}
-          />
+          <FeatureErrorBoundary featureName="Automate / Replay" onGoHome={() => setActiveMode('home')}>
+            <ReplayPanel
+              language={language}
+              onLayerChange={(layer) => {
+                if (activeModeRef.current === 'replay') setExecutionLayer(layer);
+              }}
+              onReplayingChange={(v) => {
+                isReplayingRef.current = v;
+              }}
+            />
+          </FeatureErrorBoundary>
         </div>
 
         <div className={activeMode === 'compare' ? 'block' : 'hidden'}>
-          <ComparePanel
-            language={language}
-            incomingPrompt={incomingComparePrompt}
-            onConsumeIncomingPrompt={clearIncomingComparePrompt}
-            onLayerChange={(layer) => {
-              if (activeModeRef.current === 'compare') setExecutionLayer(layer);
-            }}
-            onBusyChange={setIsCompareBusy}
-          />
+          <FeatureErrorBoundary featureName="Compare Tabs" onGoHome={() => setActiveMode('home')}>
+            <ComparePanel
+              language={language}
+              incomingPrompt={incomingComparePrompt}
+              onConsumeIncomingPrompt={clearIncomingComparePrompt}
+              onLayerChange={(layer) => {
+                if (activeModeRef.current === 'compare') setExecutionLayer(layer);
+              }}
+              onBusyChange={setIsCompareBusy}
+            />
+          </FeatureErrorBoundary>
         </div>
 
         <div className={activeMode === 'forms' ? 'block' : 'hidden'}>
-          <FormsPanel
-            isActive={activeMode === 'forms'}
-            language={language}
-            onLanguageChange={setLanguage}
-            onLayerChange={(layer) => {
-              if (activeModeRef.current === 'forms') setExecutionLayer(layer);
-            }}
-          />
+          <FeatureErrorBoundary featureName="Fill a Form" onGoHome={() => setActiveMode('home')}>
+            <FormsPanel
+              isActive={activeMode === 'forms'}
+              language={language}
+              onLanguageChange={setLanguage}
+              onLayerChange={(layer) => {
+                if (activeModeRef.current === 'forms') setExecutionLayer(layer);
+              }}
+            />
+          </FeatureErrorBoundary>
         </div>
 
         <div className={activeMode === 'parking_lot' ? 'block' : 'hidden'}>
-          <ParkingLotPanel
-            language={language}
-            incomingIdea={incomingIdea}
-            onConsumeIncomingIdea={clearIncomingIdea}
-          />
+          <FeatureErrorBoundary featureName="Idea Parking Lot" onGoHome={() => setActiveMode('home')}>
+            <ParkingPanel
+              language={language}
+              incomingIdea={incomingIdea}
+              onConsumeIncomingIdea={clearIncomingIdea}
+            />
+          </FeatureErrorBoundary>
         </div>
       </main>
 
-      {/* Slim Footer */}
+      {/* Slim Telemetry Footer */}
       <footer className="bg-white border-t border-[#E2E8F0] px-4 py-2 flex items-center justify-between gap-2 shrink-0">
         <div
           title={activeTitle || activeUrl}
@@ -224,10 +251,15 @@ export function App() {
           <span className="truncate">{hostnameFromUrl(activeUrl)}</span>
         </div>
 
-        <span className="inline-flex items-center gap-1 text-[10px] font-bold text-[#059669] shrink-0">
-          <ShieldCheck className="h-3 w-3" />
-          Zero PII • Local Vault
-        </span>
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="rounded-md bg-[#F1F5F9] px-1.5 py-0.5 text-[9px] font-bold text-[#475569]">
+            {LAYER_LABELS[executionLayer]}
+          </span>
+          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-[#059669]">
+            <ShieldCheck className="h-3 w-3" />
+            Zero PII
+          </span>
+        </div>
       </footer>
     </div>
   );
