@@ -1,5 +1,13 @@
-import type { PandaMessage } from '../shared/messages';
-import { getVaultState } from '../shared/storage';
+import type { PandaMessage, PandaResponseMap } from '../shared/messages';
+import type { ParkingMediaType, PendingParkingCapture } from '../shared/types';
+import {
+  PARKING_ALARM_PREFIX,
+  PARKING_NOTIF_PREFIX,
+  buildParkedDeepLinkUrl,
+  getParkedItems,
+  getVaultState,
+  setPendingParkingCapture,
+} from '../shared/storage';
 import {
   ALARM_PREFIX,
   PENDING_TRIGGER_KEY,
@@ -30,20 +38,124 @@ function enableSidePanelOnActionClick(): void {
   }
 }
 
+const PARK_MENU_ID = 'surfie-park-item';
+
+function registerParkingContextMenu(): void {
+  if (!chrome.contextMenus) return;
+  chrome.contextMenus.removeAll(() => {
+    void chrome.runtime.lastError;
+    chrome.contextMenus.create(
+      {
+        id: PARK_MENU_ID,
+        title: 'Park to Surfie',
+        contexts: ['selection', 'link', 'image', 'video', 'audio', 'page'],
+      },
+      () => {
+        void chrome.runtime.lastError;
+      }
+    );
+  });
+}
+
 chrome.runtime.onInstalled.addListener(() => {
   enableSidePanelOnActionClick();
+  registerParkingContextMenu();
 });
 
 chrome.runtime.onStartup.addListener(() => {
   enableSidePanelOnActionClick();
+  registerParkingContextMenu();
   getSchedules().then((list) => list.forEach((s) => { if (s.enabled) syncChromeAlarm(s); }));
 });
 
 // Ensure behavior is active immediately when the worker wakes up.
 enableSidePanelOnActionClick();
+registerParkingContextMenu();
 
-/** Handle scheduled workflow alarms (background execution or user input prompt). */
+function resolveClickedMediaType(info: chrome.contextMenus.OnClickData): ParkingMediaType {
+  if (info.mediaType === 'video') return 'video';
+  if (info.mediaType === 'audio') return 'audio';
+  if (info.mediaType === 'image') return 'image';
+  if (info.linkUrl) return 'link';
+  if (info.selectionText) return 'selection';
+  return 'page';
+}
+
+chrome.contextMenus?.onClicked.addListener((info, tab) => {
+  if (info.menuItemId !== PARK_MENU_ID) return;
+
+  // Open Side Panel synchronously inside the user gesture before any async work.
+  if (tab?.id !== undefined && chrome.sidePanel?.open) {
+    chrome.sidePanel.open({ tabId: tab.id }).catch(() => {
+      if (tab.windowId !== undefined) {
+        chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
+      }
+    });
+  } else if (tab?.windowId !== undefined && chrome.sidePanel?.open) {
+    chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
+  }
+
+  void (async () => {
+    let tabContext: PandaResponseMap['CAPTURE_PARKING_CONTEXT'] | null = null;
+    if (tab?.id !== undefined) {
+      tabContext = await new Promise<PandaResponseMap['CAPTURE_PARKING_CONTEXT'] | null>((resolve) => {
+        chrome.tabs.sendMessage(
+          tab.id!,
+          { type: 'CAPTURE_PARKING_CONTEXT' } satisfies PandaMessage,
+          (res: PandaResponseMap['CAPTURE_PARKING_CONTEXT'] | undefined) => {
+            if (chrome.runtime.lastError || !res) resolve(null);
+            else resolve(res);
+          }
+        );
+      });
+    }
+
+    const selectionText = (info.selectionText || tabContext?.selectionText || '').trim();
+    let mediaType = resolveClickedMediaType(info);
+    if (mediaType === 'page' && tabContext?.mediaTypeHint) {
+      mediaType = tabContext.mediaTypeHint;
+    }
+
+    const capture: PendingParkingCapture = {
+      url: tabContext?.url || info.pageUrl || tab?.url || '',
+      pageTitle: tabContext?.title || tab?.title || '',
+      mediaType,
+      ...(selectionText ? { selectionText } : {}),
+      ...(info.linkUrl ? { linkUrl: info.linkUrl } : {}),
+      ...(info.srcUrl ? { srcUrl: info.srcUrl } : {}),
+      ...(tabContext?.timestampSec != null ? { timestampSec: tabContext.timestampSec } : {}),
+      ...(tabContext?.selector ? { selector: tabContext.selector } : {}),
+      capturedAt: Date.now(),
+    };
+
+    await setPendingParkingCapture(capture);
+    chrome.runtime
+      .sendMessage({
+        type: 'PARKING_CAPTURE_READY',
+        payload: capture,
+      } satisfies PandaMessage)
+      .catch(() => { /* Side Panel still opening; will read pending capture on mount */ });
+  })();
+});
+
+/** Handle scheduled workflow alarms & Idea Parking Lot reminder notifications. */
 chrome.alarms?.onAlarm.addListener(async (alarm) => {
+  if (alarm.name.startsWith(PARKING_ALARM_PREFIX)) {
+    const parkedId = alarm.name.slice(PARKING_ALARM_PREFIX.length);
+    const items = await getParkedItems();
+    const item = items.find((entry) => entry.id === parkedId);
+    if (!item) return;
+
+    chrome.notifications?.create(`${PARKING_NOTIF_PREFIX}${item.id}`, {
+      type: 'basic',
+      iconUrl: 'icons/icon48.png',
+      title: `Surfie Reminder: ${item.cleanTitle}`,
+      message: item.reminder.label || item.contextTranscript || item.pageTitle || 'Open parked item',
+      priority: 2,
+    });
+    return;
+  }
+
   if (!alarm.name.startsWith(ALARM_PREFIX)) return;
   const scheduleId = alarm.name.slice(ALARM_PREFIX.length);
   const schedules = await getSchedules();
@@ -180,6 +292,33 @@ chrome.alarms?.onAlarm.addListener(async (alarm) => {
     }
   } catch (err) {
     console.warn('[PandaPilot] Scheduled background run failed:', err);
+  }
+});
+
+chrome.notifications?.onClicked.addListener(async (notificationId) => {
+  if (!notificationId.startsWith(PARKING_NOTIF_PREFIX)) return;
+  const parkedId = notificationId.slice(PARKING_NOTIF_PREFIX.length);
+  chrome.notifications.clear(notificationId);
+
+  const items = await getParkedItems();
+  const item = items.find((entry) => entry.id === parkedId);
+  const targetUrl = item ? buildParkedDeepLinkUrl(item) : '';
+  if (!targetUrl || !targetUrl.startsWith('http')) return;
+
+  try {
+    const baseUrl = targetUrl.split('#')[0];
+    const existingTabs = await chrome.tabs.query({ url: [`${baseUrl.split('?')[0]}*`] });
+    const matchTab = existingTabs.find((t) => t.id !== undefined && (t.url === targetUrl || t.url?.startsWith(baseUrl)));
+    if (matchTab?.id !== undefined) {
+      await chrome.tabs.update(matchTab.id, { active: true, url: targetUrl });
+      if (matchTab.windowId !== undefined) {
+        await chrome.windows.update(matchTab.windowId, { focused: true });
+      }
+    } else {
+      await chrome.tabs.create({ url: targetUrl, active: true });
+    }
+  } catch {
+    await chrome.tabs.create({ url: targetUrl, active: true }).catch(() => {});
   }
 });
 

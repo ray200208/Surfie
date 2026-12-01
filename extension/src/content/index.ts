@@ -4,7 +4,9 @@ import type {
   FillFieldInstruction,
   FillFieldsResult,
   PageContext,
+  PageSectionItem,
   PageSnapshot,
+  ParkingMediaType,
   VisibleDomElement,
   StepTarget,
   WorkflowStep,
@@ -218,6 +220,147 @@ function extractVisibleInteractiveDom(): VisibleDomElement[] {
   }
 
   return results;
+}
+
+const NAV_TAG_ATTR = 'data-surfie-nav-id';
+let navTagCounter = 0;
+let lastContextMenuTarget: Element | null = null;
+
+document.addEventListener(
+  'contextmenu',
+  (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (target && !target.closest('#pandapilot-shadow-root')) {
+      lastContextMenuTarget = target;
+    }
+  },
+  true
+);
+
+function uniqueSectionSelector(el: Element): string {
+  const existingTag = el.getAttribute(NAV_TAG_ATTR);
+  if (existingTag) {
+    const sel = `[${NAV_TAG_ATTR}="${CSS.escape(existingTag)}"]`;
+    if (document.querySelectorAll(sel).length === 1) return sel;
+  }
+  const robust = buildRobustSelector(el);
+  try {
+    if (robust && document.querySelectorAll(robust).length === 1) {
+      return robust;
+    }
+  } catch {
+    // Tag element below
+  }
+  const navId = `nav-${navTagCounter++}`;
+  el.setAttribute(NAV_TAG_ATTR, navId);
+  return `[${NAV_TAG_ATTR}="${CSS.escape(navId)}"]`;
+}
+
+function extractPageSections(): { sections: PageSectionItem[]; url: string; title: string } {
+  const query =
+    'h1, h2, h3, h4, nav, main, section, article, aside, header, footer, form, ' +
+    '[role="navigation"], [role="main"], [role="region"], [role="search"], [role="tablist"], ' +
+    'button, a[href], [role="button"], [role="tab"]';
+  const candidates = Array.from(document.querySelectorAll(query));
+  const sections: PageSectionItem[] = [];
+  const seenKeys = new Set<string>();
+
+  for (const el of candidates) {
+    if (el.closest('#pandapilot-shadow-root') || !isRenderedElement(el)) continue;
+
+    const tag = el.tagName.toLowerCase();
+    const role = el.getAttribute('role') ?? undefined;
+    const isLandmark =
+      ['nav', 'main', 'section', 'article', 'aside', 'header', 'footer', 'form'].includes(tag) ||
+      ['navigation', 'main', 'region', 'search', 'tablist'].includes(role ?? '');
+
+    let label = cleanNotificationBadge(
+      (el.getAttribute('aria-label') ||
+        (isLandmark
+          ? el.querySelector('h1, h2, h3, h4')?.textContent
+          : el.textContent) ||
+        el.getAttribute('title') ||
+        el.getAttribute('placeholder') ||
+        '').trim()
+    );
+    label = label.replace(/\s+/g, ' ').slice(0, 80);
+    if (!label && isLandmark && el.id) label = el.id;
+    if (!label || label.length < 2) continue;
+
+    const rawSnippet = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+    const snippet = rawSnippet.slice(0, 140);
+    const dedupeKey = `${tag}|${label.toLowerCase()}`;
+    if (seenKeys.has(dedupeKey)) continue;
+    seenKeys.add(dedupeKey);
+
+    const selector = uniqueSectionSelector(el);
+    sections.push({
+      id: `sec-${sections.length + 1}`,
+      tag,
+      ...(role ? { role } : {}),
+      label,
+      snippet,
+      selector,
+      isInViewport: isElementVisibleInViewport(el),
+    });
+
+    if (sections.length >= 60) break;
+  }
+
+  return {
+    sections,
+    url: window.location.href,
+    title: document.title || window.location.hostname,
+  };
+}
+
+function captureParkingContext(): {
+  url: string;
+  title: string;
+  selectionText: string;
+  timestampSec: number | null;
+  selector: string;
+  mediaTypeHint: ParkingMediaType | null;
+} {
+  const selectionText = (window.getSelection()?.toString() ?? '').replace(/\s+/g, ' ').trim().slice(0, 500);
+  const target = lastContextMenuTarget;
+
+  let mediaEl: HTMLMediaElement | null = null;
+  if (target instanceof HTMLVideoElement || target instanceof HTMLAudioElement) {
+    mediaEl = target;
+  } else if (target) {
+    mediaEl = target.querySelector('video, audio') ?? target.closest('video, audio');
+  }
+  if (!mediaEl) {
+    const allMedia = Array.from(document.querySelectorAll('video, audio')).filter(
+      (m): m is HTMLMediaElement => m instanceof HTMLMediaElement && isRenderedElement(m)
+    );
+    mediaEl = allMedia.find((m) => !m.paused && m.currentTime > 0) ?? allMedia.find((m) => m.currentTime > 0) ?? null;
+  }
+
+  const timestampSec =
+    mediaEl && Number.isFinite(mediaEl.currentTime) && mediaEl.currentTime > 0
+      ? Math.floor(mediaEl.currentTime)
+      : null;
+
+  let mediaTypeHint: ParkingMediaType | null = null;
+  if (mediaEl instanceof HTMLVideoElement) mediaTypeHint = 'video';
+  else if (mediaEl instanceof HTMLAudioElement) mediaTypeHint = 'audio';
+  else if (selectionText) mediaTypeHint = 'selection';
+  else if (target?.closest('a[href]')) mediaTypeHint = 'link';
+  else if (target?.tagName.toLowerCase() === 'img') mediaTypeHint = 'image';
+
+  const selectorTarget = target && isRenderedElement(target) ? target : mediaEl;
+  const selector = selectorTarget ? uniqueSectionSelector(selectorTarget) : '';
+
+  return {
+    url: window.location.href,
+    title: document.title || window.location.hostname,
+    selectionText,
+    timestampSec,
+    selector,
+    mediaTypeHint,
+  };
 }
 
 function fillSafeFields(fields: FillFieldInstruction[]): FillFieldsResult {
@@ -1333,6 +1476,16 @@ chrome.runtime.onMessage.addListener((message: PandaMessage, _sender, sendRespon
         elements: extractVisibleInteractiveDom(),
         url: window.location.href,
       });
+      return false;
+    }
+    case 'EXTRACT_PAGE_SECTIONS': {
+      if (!isTopFrame) return false;
+      sendResponse(extractPageSections());
+      return false;
+    }
+    case 'CAPTURE_PARKING_CONTEXT': {
+      if (!isTopFrame) return false;
+      sendResponse(captureParkingContext());
       return false;
     }
     case 'FILL_SAFE_FIELDS': {

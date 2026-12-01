@@ -702,12 +702,12 @@ function createCandidate(
     ? visibleOptions(el, root)
     : isInput(el) && (type === 'checkbox' || type === 'radio')
       ? [
-          {
-            value: el.hasAttribute('value') ? el.value : optionLabelFor(el, root),
-            label: optionLabelFor(el, root),
-            selector,
-          },
-        ]
+        {
+          value: el.hasAttribute('value') ? el.value : optionLabelFor(el, root),
+          label: optionLabelFor(el, root),
+          selector,
+        },
+      ]
       : [];
 
   if (isSelect(el)) {
