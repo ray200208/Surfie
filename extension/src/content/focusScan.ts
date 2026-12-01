@@ -776,6 +776,52 @@ function createCandidate(
   };
 }
 
+const DROPDOWN_WIDGET_SELECTOR =
+  '.select2-container, .select2, .choices, .ant-select, .MuiAutocomplete-root, .react-select, .vs__dropdown-toggle, .bootstrap-select, .chosen-container, .ts-wrapper, [role="listbox"]';
+
+const EXPLICIT_OTHER_TEXT = /\b(other|specify|custom|manual)\b|अन्य|மற்றவை/i;
+
+function isDropdownCompanionInput(el: HTMLInputElement): boolean {
+  const type = (el.getAttribute('type') ?? 'text').toLowerCase();
+  if (type !== 'text' && type !== 'search' && type !== '') return false;
+
+  const role = (el.getAttribute('role') ?? '').toLowerCase();
+  if (role === 'searchbox') return true;
+
+  const ariaAuto = (el.getAttribute('aria-autocomplete') ?? '').toLowerCase();
+  const className = el.className || '';
+  if (
+    /select2-search|choices__input|vs__search|chosen-search|ts-control|ant-select-selection-search-input/i.test(
+      className
+    )
+  ) {
+    return true;
+  }
+
+  // Inside a known searchable dropdown library widget
+  const widgetContainer = el.closest(DROPDOWN_WIDGET_SELECTOR);
+  if (widgetContainer) {
+    if (widgetContainer.querySelector('select') || ariaAuto === 'list' || ariaAuto === 'both') {
+      return true;
+    }
+  }
+
+  // Same tight field wrapper already has a <select> and this <input> doesn't explicitly ask "other/specify"
+  let wrapper = el.parentElement;
+  for (let depth = 0; depth < 2 && wrapper; depth += 1) {
+    const selects = wrapper.querySelectorAll('select');
+    const textInputs = wrapper.querySelectorAll('input[type="text"], input:not([type]), input[type="search"]');
+    if (selects.length === 1 && textInputs.length === 1) {
+      const ownHint = `${el.getAttribute('placeholder') ?? ''} ${el.getAttribute('aria-label') ?? ''} ${el.getAttribute('name') ?? ''} ${el.id}`;
+      if (!EXPLICIT_OTHER_TEXT.test(ownHint)) {
+        return true;
+      }
+    }
+    wrapper = wrapper.parentElement;
+  }
+  return false;
+}
+
 function isSkippedControl(el: ControlElement, root: Document | ShadowRoot): boolean {
   if (isInput(el) && (el.getAttribute('type') ?? '').toLowerCase() === 'hidden') return false;
   if (isInput(el)) {
@@ -784,6 +830,7 @@ function isSkippedControl(el: ControlElement, root: Document | ShadowRoot): bool
     if ((type === 'radio' || type === 'checkbox') && hasHiddenAncestor(el)) {
       return !hasVisibleAssociatedLabel(el, root);
     }
+    if (isDropdownCompanionInput(el)) return true;
   }
   if (isAriaToggle(el) && !isInput(el) && el.querySelector('input[type="radio"], input[type="checkbox"]')) {
     return true;

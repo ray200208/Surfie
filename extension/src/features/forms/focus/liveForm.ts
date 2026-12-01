@@ -1,4 +1,5 @@
 import type { LanguageCode, PersonaProfile } from '../../../shared/types';
+import { mergeMissingPersonaDetails } from '../../../shared/storage';
 import {
   classifyLeftoverFields,
   type AiFieldClassification,
@@ -10,6 +11,7 @@ import {
   extractDateFormatHint,
   isConfirmField,
   isDateOrDobField,
+  isDateText,
   isNonUserNameField,
   isOtherSpecifyText,
   looksLikeJunkLabel,
@@ -300,7 +302,9 @@ function buildAdapterResult(
 
     const fullDescriptor = `${resolvedLabel} ${element.name} ${element.placeholder} ${element.nearbyText ?? ''}`;
 
-    // 1. Dropdown / radio followed by an accompanying "Other / specify" text input
+    // 1. Dropdown / radio followed by an accompanying text input:
+    //    - If it's a duplicate/mirror text input for the same dropdown (does NOT ask "other/specify"), skip it!
+    //    - If it explicitly asks "if other / specify", link it to the dropdown so it ONLY appears when "Other" is chosen!
     const prevWasChoice =
       prevElement !== null &&
       (prevElement.kind === 'select' ||
@@ -310,14 +314,24 @@ function buildAdapterResult(
       prevResolvedLabel !== '' &&
       normalizeAscii(resolvedLabel) !== '' &&
       normalizeAscii(resolvedLabel) === normalizeAscii(prevResolvedLabel);
-    const isFollowUpText =
+    const explicitOtherFollowUp = isOtherSpecifyText(
+      `${element.label} ${element.placeholder} ${element.nearbyText ?? ''}`
+    );
+    const isDuplicateMirrorText =
       element.kind === 'text' &&
       prevWasChoice &&
+      !explicitOtherFollowUp &&
       (sameLabelAsPrev ||
-        isOtherSpecifyText(`${element.label} ${element.placeholder} ${element.nearbyText ?? ''}`) ||
         (looksLikeJunkLabel(element.label) &&
-          Boolean(element.groupHint) &&
-          element.groupHint === prevElement?.groupHint));
+          element.visualSectionIndex !== undefined &&
+          element.visualSectionIndex === prevElement?.visualSectionIndex));
+
+    if (isDuplicateMirrorText) {
+      return;
+    }
+
+    const isFollowUpText = element.kind === 'text' && prevWasChoice && explicitOtherFollowUp;
+    const dependsOnOtherFieldId = isFollowUpText && prevElement ? prevElement.id : undefined;
 
     if (isFollowUpText) {
       vaultKey = undefined;
@@ -408,6 +422,7 @@ function buildAdapterResult(
       selector: element.selector,
       fingerprint,
       ...(element.customWidget || isMediumConfidence ? { needsUserAttention: true } : {}),
+      ...(dependsOnOtherFieldId ? { dependsOnOtherFieldId } : {}),
     };
 
     prevElement = element;
@@ -608,12 +623,14 @@ export function applyAiUpgradesToForm(
     if (!aiMatch) return field;
     const raw = rawById.get(field.id);
     const nextLabel = aiMatch.cleanLabel || field.label;
+    const upgradedInputType =
+      field.inputType === 'text' && isDateText(nextLabel) ? 'date' : field.inputType;
     const nextQuestion =
       aiMatch.question ||
       buildPlainQuestion(
         {
           label: nextLabel,
-          inputType: field.inputType,
+          inputType: upgradedInputType,
           vaultKey: aiMatch.vaultKey === 'none' ? field.vaultKey : aiMatch.vaultKey,
           namePart: field.namePart,
           consent: field.consent,
@@ -623,9 +640,15 @@ export function applyAiUpgradesToForm(
 
     // Never overwrite a field the user already edited manually
     if (field.source === 'user' || field.value.trim() !== '') {
-      if (nextLabel === field.label && nextQuestion === field.question) return field;
+      if (
+        nextLabel === field.label &&
+        nextQuestion === field.question &&
+        upgradedInputType === field.inputType
+      ) {
+        return field;
+      }
       changed = true;
-      return { ...field, label: nextLabel, question: nextQuestion };
+      return { ...field, label: nextLabel, inputType: upgradedInputType, question: nextQuestion };
     }
 
     const candidateVaultKey = aiMatch.vaultKey === 'none' ? undefined : aiMatch.vaultKey;
@@ -652,6 +675,7 @@ export function applyAiUpgradesToForm(
     const candidateField: FocusField = {
       ...field,
       label: nextLabel,
+      inputType: upgradedInputType,
       question: nextQuestion,
       ...(safeVaultKey
         ? {
@@ -877,11 +901,22 @@ export async function learnFromConfirmedForm(
 ): Promise<void> {
   if (!pageUrl || !persona) return;
   const updates: Record<string, { vaultKey: FocusVaultKey | 'none'; cleanLabel?: string }> = {};
+  const deviceVaultPatch: Partial<Pick<PersonaProfile, 'fullName' | 'email' | 'phone' | 'institution' | 'usn'>> = {};
 
   for (const field of form.fields) {
-    if (!field.fingerprint || isSensitiveField(field)) continue;
+    if (isSensitiveField(field)) continue;
     const finalValue = (confirmedValues[field.id] ?? '').trim();
     if (!finalValue) continue;
+
+    // Auto-populate any blank details on the user's real device profile (never overwriting existing ones)
+    if (
+      field.vaultKey &&
+      (field.vaultKey !== 'fullName' || !field.namePart || field.namePart === 'full')
+    ) {
+      deviceVaultPatch[field.vaultKey] = finalValue;
+    }
+
+    if (!field.fingerprint) continue;
 
     const matchedVaultKey = FOCUS_VAULT_KEYS.find((key) => {
       const personaValue = persona[key];
@@ -905,5 +940,8 @@ export async function learnFromConfirmedForm(
     }
   }
 
-  await saveSiteMemoryEntries(pageUrl, updates);
+  await Promise.all([
+    saveSiteMemoryEntries(pageUrl, updates),
+    mergeMissingPersonaDetails(persona.id, deviceVaultPatch),
+  ]);
 }

@@ -51,6 +51,8 @@ export interface FocusField {
   selector?: VisibleDomElement['selector'];
   fingerprint?: string;
   needsUserAttention?: boolean;
+  /** When set, this "If other / specify" text box is only shown if the referenced choice field picked "Other". */
+  dependsOnOtherFieldId?: string;
   suggestedVaultKey?: FocusVaultKey;
   learnedCustomKey?: string;
   customWidget?: boolean;
