@@ -345,6 +345,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
     let lockedTabId = (await getActiveTab())?.id;
 
     let failed = false;
+    let finalSubmitConfirmed = false;
     for (let i = 0; i < steps.length; i++) {
       if (abortRef.current) break;
       const rawStep = steps[i];
@@ -358,9 +359,10 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
               : rawStep.action === 'click'
                 ? {
                   ...rawStep,
+                  selector: '',
                   targetText: ov.trim(),
                   label: ov.trim(),
-                  target: { ...(rawStep.target ?? { tag: '*' }), text: ov.trim() },
+                  target: { tag: '*', text: ov.trim() },
                 }
                 : rawStep
           : rawStep;
@@ -383,16 +385,22 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
         continue;
       }
 
-      let confirmed = false;
+      let confirmed = finalSubmitConfirmed;
       let expectedLabel: string | undefined;
       if (isHighStakesStep(step)) {
         expectedLabel = (step.label || step.target?.text || step.target?.ariaLabel || '').trim() || undefined;
-        setStatusAt(i, 'awaiting');
-        confirmed = await waitForConfirmation(step, expectedLabel || step.selector);
-        if (!confirmed || abortRef.current) {
-          setStatusAt(i, 'failed');
-          abortRef.current = true;
-          break;
+        if (finalSubmitConfirmed) {
+          // User already confirmed final submission — execute follow-up Hand in / Turn in autonomously
+          confirmed = true;
+        } else {
+          setStatusAt(i, 'awaiting');
+          confirmed = await waitForConfirmation(step, expectedLabel || step.selector);
+          if (!confirmed || abortRef.current) {
+            setStatusAt(i, 'failed');
+            abortRef.current = true;
+            break;
+          }
+          finalSubmitConfirmed = true;
         }
       }
 
@@ -417,6 +425,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
             abortRef.current = true;
             break;
           }
+          finalSubmitConfirmed = true;
           setStatusAt(i, 'running');
           res =
             lockedTabId !== undefined
@@ -1388,9 +1397,9 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
               const isMessagingUrl = Boolean(s.url && /\/(messaging|messages|chat|dm)/i.test(s.url));
               const isPortalUrl = Boolean(s.url && /(lms|moodle|classroom|portal|assignment|course|submit)/i.test(s.url));
               const isGenericControl =
-                /^(write a message|type a message|send|messaging|messages|close|attach|attach files|emoji|add or create|file|browse|upload|choose file|hand in|turn in|resubmit|submit|mark as done|classwork|stream|to-do|google apps|gmail|compose)$/i.test(
+                /^(write a message|type a message|send|messaging|messages|close|attach|attach files|emoji|add or create|file|browse|upload|choose file|hand in|turn in|resubmit|submit|mark as done|classwork|stream|to[\s-]*do|home|calendar|enrolled|archived classes|settings|classroom|classes|google apps|gmail|compose)$/i.test(
                   (s.label || '').trim()
-                );
+                ) || /attach[_\s-]*file|add\s*or\s*create/i.test((s.label || '').trim());
               if (
                 s.action === 'click' &&
                 !isHighStakesStep(s) &&
@@ -1399,11 +1408,13 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                 (Boolean(s.targetText) || (!seenTargetClick && (isMessagingUrl || isPortalUrl || hasUploadStep)))
               ) {
                 seenTargetClick = true;
+                const rawDefault = s.targetText || s.label || s.target?.text || '';
+                const cleanDefault = rawDefault.replace(/^assignment(?=[A-Z0-9])/i, '').trim();
                 return {
                   idx,
                   kind: 'click' as const,
-                  fieldLabel: isMessagingUrl ? 'Recipient / User' : 'Assignment / Target Item',
-                  defaultVal: s.targetText || s.label || s.target?.text || '',
+                  fieldLabel: isMessagingUrl ? 'Recipient / User' : 'Assignment Name',
+                  defaultVal: cleanDefault,
                 };
               }
               return null;

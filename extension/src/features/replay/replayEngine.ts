@@ -194,7 +194,10 @@ export async function ensureStepPage(
   while (Date.now() < end) {
     if (isAborted()) return targetTabId;
     const tab = targetTabId !== undefined ? await chrome.tabs.get(targetTabId).catch(() => undefined) : await getActiveTab();
-    if (tab && pageMatchesStep(tab.url, step.url)) {
+    const bothClassroomDetails =
+      Boolean(tab?.url && /classroom\.google\.com\/.*\/a\/[^/]+\/details/i.test(tab.url)) &&
+      /classroom\.google\.com\/.*\/a\/[^/]+\/details/i.test(step.url);
+    if (tab && (pageMatchesStep(tab.url, step.url) || bothClassroomDetails)) {
       if (tab.id !== undefined) await waitForTabLoaded(tab.id);
       return tab.id;
     }
