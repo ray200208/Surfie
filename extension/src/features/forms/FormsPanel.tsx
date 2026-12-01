@@ -3,6 +3,8 @@ import { AlertTriangle, CheckCircle2, Lock, ScanSearch, ShieldCheck } from 'luci
 import { getVaultState, setActivePersonaId } from '../../shared/storage';
 import type { ExecutionLayer, LanguageCode, PersonaProfile } from '../../shared/types';
 import { ReadAloudButton } from '../../sidepanel/ReadAloudButton';
+import ApaarHelperCard from './focus/ApaarHelperCard';
+import { isApaarExcludedField } from './focus/fieldSafety';
 import { scanPage } from './focus/scanClient';
 import type { FocusScanPageResponse, ScannedField } from './focus/scanMessages';
 import FocusEntry from './focus/FocusEntry';
@@ -75,6 +77,7 @@ export const FormsPanel: React.FC<FormsPanelProps> = ({
 
   const sensitiveExclusions = scanResult?.excluded.filter((item) => !isFileExclusion(item.reason)) ?? [];
   const fileExclusions = scanResult?.excluded.filter((item) => isFileExclusion(item.reason)) ?? [];
+  const hasApaarExclusion = sensitiveExclusions.some(isApaarExcludedField);
 
   return (
     <div className="space-y-3.5">
@@ -161,6 +164,12 @@ export const FormsPanel: React.FC<FormsPanelProps> = ({
           </div>
         )}
 
+        {scanResult && scanResult.elements.length === 0 && hasApaarExclusion && (
+          <div className="space-y-2 pt-1">
+            <ApaarHelperCard language={language} />
+          </div>
+        )}
+
         {scanResult && scanResult.elements.length > 0 && (
           <div className="space-y-2 pt-1" role="status" aria-live="polite">
             <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[#059669]">
@@ -196,6 +205,8 @@ export const FormsPanel: React.FC<FormsPanelProps> = ({
                 </ul>
               </details>
             )}
+
+            {hasApaarExclusion && <ApaarHelperCard language={language} />}
 
             {fileExclusions.length > 0 && (
               <p className="text-[10px] text-[#64748B]">
