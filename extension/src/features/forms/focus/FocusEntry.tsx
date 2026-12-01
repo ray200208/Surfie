@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { CheckCircle2, Settings2, Sparkles } from 'lucide-react';
 import type { LanguageCode, PersonaProfile } from '../../../shared/types';
 import { getVaultState } from '../../../shared/storage';
 import {
@@ -8,12 +9,22 @@ import {
 } from './aiClassifier';
 import { FOCUS_LANGUAGES } from './constants';
 import { autoFillFromVault } from './plan';
-import { fillConfirmedFields } from './fillConfirmed';
+import { fillConfirmedFields, fillFieldLive } from './fillConfirmed';
 import {
+  applyAiUpgradesToForm,
+  classifyLeftoversInBackground,
   learnFromConfirmedForm,
-  scanActivePageForm,
-  type ResolutionStats,
+  mergeDomDeltaIntoForm,
+  scanActivePageFormFast,
 } from './liveForm';
+import {
+  nudgeFormObserver,
+  startObservingForm,
+  stopObservingForm,
+  subscribeToFormDeltas,
+} from './observerClient';
+import { scanPage } from './scanClient';
+import type { FocusScanPageResponse, ScannedField } from './scanMessages';
 import {
   getFormsAiPreferences,
   saveFormsAiPreferences,
@@ -21,7 +32,7 @@ import {
 import { clearSpotlight } from './spotlightClient';
 import { useSpotlight } from './useSpotlight';
 import FocusPanel from './FocusPanel';
-import type { FocusForm } from './types';
+import type { FocusField, FocusForm } from './types';
 
 interface FocusEntryProps {
   activePersona?: PersonaProfile;
@@ -41,7 +52,8 @@ export default function FocusEntry({ activePersona, isActive = true }: FocusEntr
   const [view, setView] = useState<'entry' | 'focus' | 'done'>('entry');
   const [activeForm, setActiveForm] = useState<FocusForm | null>(null);
   const [activePageUrl, setActivePageUrl] = useState<string | undefined>(undefined);
-  const [resolution, setResolution] = useState<ResolutionStats | null>(null);
+  const [deltaNotice, setDeltaNotice] = useState<string | null>(null);
+  const [jumpToFieldId, setJumpToFieldId] = useState<string | null>(null);
   const [activeFieldIds, setActiveFieldIds] = useState<string[]>([]);
   const [scanning, setScanning] = useState(false);
   const [scanReason, setScanReason] = useState<string | null>(null);
@@ -52,6 +64,19 @@ export default function FocusEntry({ activePersona, isActive = true }: FocusEntr
   const [nanoEnabled, setNanoEnabled] = useState(true);
   const [nanoStatus, setNanoStatus] = useState<NanoAvailability>('unavailable');
   const [nanoProgress, setNanoProgress] = useState<number | null>(null);
+
+  const sessionTokenRef = useRef(0);
+  const activeFormRef = useRef<FocusForm | null>(null);
+  const personaRef = useRef<PersonaProfile | undefined>(fillingPersona);
+  const deltaTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    activeFormRef.current = activeForm;
+  }, [activeForm]);
+
+  useEffect(() => {
+    personaRef.current = fillingPersona;
+  }, [fillingPersona]);
 
   useEffect(() => {
     let mounted = true;
@@ -82,6 +107,110 @@ export default function FocusEntry({ activePersona, isActive = true }: FocusEntr
 
   useSpotlight(activeFieldIds, activeForm ?? EMPTY_FORM);
 
+  const showTempDeltaNotice = useCallback((msg: string) => {
+    setDeltaNotice(msg);
+    if (deltaTimerRef.current !== null) window.clearTimeout(deltaTimerRef.current);
+    deltaTimerRef.current = window.setTimeout(() => {
+      setDeltaNotice(null);
+      deltaTimerRef.current = null;
+    }, 4500);
+  }, []);
+
+  const runBackgroundAiUpgrade = useCallback(
+    (
+      token: number,
+      leftovers: ScannedField[],
+      rawElements: ScannedField[],
+      pageTitle: string,
+      pageUrl: string | undefined,
+      persona: PersonaProfile
+    ) => {
+      if (leftovers.length === 0) return;
+      void classifyLeftoversInBackground(leftovers, pageTitle, pageUrl, {
+        language,
+        onDeviceOnly,
+        nanoEnabled,
+      }).then((aiBatch) => {
+        if (sessionTokenRef.current !== token) return;
+        setActiveForm((prev) =>
+          prev
+            ? applyAiUpgradesToForm(prev, rawElements, aiBatch.classifications, persona, language)
+            : prev
+        );
+      });
+    },
+    [language, nanoEnabled, onDeviceOnly]
+  );
+
+  const applyDomSnapshot = useCallback(
+    (token: number, snapshot: FocusScanPageResponse) => {
+      const currentForm = activeFormRef.current;
+      const persona = personaRef.current;
+      if (!currentForm || !persona || sessionTokenRef.current !== token) return;
+
+      void mergeDomDeltaIntoForm(currentForm, snapshot, persona, language).then((merged) => {
+        if (sessionTokenRef.current !== token) return;
+        const {
+          addedCount,
+          removedCount,
+          optionsUpdatedCount,
+          newlyPopulatedFieldIds,
+          addedElements,
+          form,
+        } = merged;
+        if (addedCount === 0 && removedCount === 0 && optionsUpdatedCount === 0) return;
+
+        setActiveForm(form);
+        const notes: string[] = [];
+        if (addedCount > 0) notes.push(`+${addedCount} new ${addedCount === 1 ? 'field' : 'fields'}`);
+        if (newlyPopulatedFieldIds.length > 0) {
+          const loadedLabel =
+            form.fields.find((f) => f.id === newlyPopulatedFieldIds[0])?.label ?? 'dropdown';
+          notes.push(`choices ready for ${loadedLabel}`);
+          setJumpToFieldId(newlyPopulatedFieldIds[0]);
+        } else if (optionsUpdatedCount > 0) {
+          notes.push('choices updated');
+        }
+        if (notes.length > 0) showTempDeltaNotice(`Form updated: ${notes.join(', ')}`);
+
+        if (addedElements.length > 0) {
+          runBackgroundAiUpgrade(
+            token,
+            addedElements,
+            snapshot.elements,
+            snapshot.pageTitle,
+            snapshot.pageUrl,
+            persona
+          );
+        }
+      });
+    },
+    [language, runBackgroundAiUpgrade, showTempDeltaNotice]
+  );
+
+  // Watch live webpage DOM mutations while in Focus Mode so dynamic conditional fields sync automatically.
+  useEffect(() => {
+    if (view !== 'focus') {
+      void stopObservingForm();
+      return;
+    }
+
+    const token = sessionTokenRef.current;
+    void startObservingForm();
+    const unsubscribe = subscribeToFormDeltas((snapshot) => {
+      applyDomSnapshot(token, snapshot);
+    });
+
+    return () => {
+      unsubscribe();
+      void stopObservingForm();
+      if (deltaTimerRef.current !== null) {
+        window.clearTimeout(deltaTimerRef.current);
+        deltaTimerRef.current = null;
+      }
+    };
+  }, [view, applyDomSnapshot]);
+
   const handleToggleOnDeviceOnly = async () => {
     const next = !onDeviceOnly;
     setOnDeviceOnly(next);
@@ -107,43 +236,71 @@ export default function FocusEntry({ activePersona, isActive = true }: FocusEntr
       const persona = vault.personas.find((item) => item.id === vault.activePersonaId) ??
         vault.personas[0] ?? activePersona;
       if (!persona) {
-        setScanReason('No active persona is available. Choose a persona in the Local Persona Vault.');
+        setScanReason('Choose a profile above to begin.');
         return;
       }
       setFillingPersona(persona);
-      const result = await scanActivePageForm(persona, {
+
+      const fastResult = await scanActivePageFormFast(persona, {
         language,
         onDeviceOnly,
         nanoEnabled,
       });
-      if (!result.ok || !result.form) {
-        setScanReason(result.reason ?? 'No usable form fields were found. Try a page with a form.');
+      if (!fastResult.ok || !fastResult.form) {
+        setScanReason(fastResult.reason ?? 'No form fields found on this page.');
         return;
       }
-      setActivePageUrl(result.pageUrl);
-      setResolution(result.resolution ?? null);
-      setActiveForm(autoFillFromVault(result.form, persona));
+
+      const token = ++sessionTokenRef.current;
+      const initialForm = autoFillFromVault(fastResult.form, persona);
+      setActivePageUrl(fastResult.pageUrl);
+      setActiveForm(initialForm);
       setActiveFieldIds([]);
       setCompletion(null);
+      setDeltaNotice(null);
       setView('focus');
+
+      runBackgroundAiUpgrade(
+        token,
+        fastResult.leftovers,
+        fastResult.rawElements,
+        fastResult.pageTitle,
+        fastResult.pageUrl,
+        persona
+      );
     } catch (error) {
-      setScanReason(error instanceof Error ? error.message : 'Could not start Focus Mode. Please try again.');
+      setScanReason(error instanceof Error ? error.message : 'Unable to start guided filling.');
     } finally {
       setScanning(false);
     }
   };
 
   const leaveFocus = () => {
+    sessionTokenRef.current += 1;
+    void stopObservingForm();
     void clearSpotlight();
+    setDeltaNotice(null);
     setActiveFieldIds([]);
     setActiveForm(null);
     setActivePageUrl(undefined);
-    setResolution(null);
     setView('entry');
   };
 
+  const handleFieldCommit = useCallback((field: FocusField, value: string) => {
+    void fillFieldLive(field, value).then(() => nudgeFormObserver());
+  }, []);
+
+  const handleRefreshOptions = useCallback(() => {
+    const token = sessionTokenRef.current;
+    void scanPage().then((snapshot) => {
+      if (snapshot.ok) applyDomSnapshot(token, snapshot);
+    });
+  }, [applyDomSnapshot]);
+
   const confirmValues = async (values: Record<string, string>) => {
     if (!activeForm) return;
+    sessionTokenRef.current += 1;
+    void stopObservingForm();
     const result = await fillConfirmedFields(values, activeForm);
     void learnFromConfirmedForm(activePageUrl, activeForm, values, fillingPersona);
     void clearSpotlight();
@@ -151,19 +308,19 @@ export default function FocusEntry({ activePersona, isActive = true }: FocusEntr
     if (result.ok) {
       setCompletion({
         kind: 'success',
-        message: 'Fields filled and verified. Review the page and press Submit yourself.',
+        message: 'All done! Check the webpage and click Submit when you are ready.',
         failedFields: [],
       });
     } else {
       const failedFields = Array.from(
         new Set([
           ...result.failedFields,
-          ...result.skippedFields.map((field) => `${field.label} — ${field.reason}`),
+          ...result.skippedFields.map((field) => field.label),
         ])
       );
       setCompletion({
         kind: 'warning',
-        message: result.reason ?? 'Some fields need your attention on the page:',
+        message: 'Most fields are filled. Please check these directly on the page:',
         failedFields,
       });
     }
@@ -171,36 +328,27 @@ export default function FocusEntry({ activePersona, isActive = true }: FocusEntr
   };
 
   if (view === 'focus' && activeForm) {
-    const summaryParts = resolution
-      ? [
-          resolution.memoryHits > 0 ? `${resolution.memoryHits} memory` : null,
-          resolution.ruleHits > 0 ? `${resolution.ruleHits} rules` : null,
-          resolution.nanoHits > 0 ? `${resolution.nanoHits} on-device AI` : null,
-          resolution.cloudHits > 0 ? `${resolution.cloudHits} Gemini Flash` : null,
-        ].filter(Boolean)
-      : [];
-
     return (
       <div className="space-y-2">
-        <div aria-live="polite" className="space-y-1 rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-[11px] font-semibold text-[#475569]">
-          <p>
-            Filling with: <span className="text-[#331E6D]">{fillingPersona?.label ?? fillingPersona?.fullName ?? 'No persona selected'}</span>
-          </p>
-          {summaryParts.length > 0 && (
-            <p className="text-[10px] font-medium text-[#64748B]">
-              Matched via: {summaryParts.join(' • ')}
-            </p>
-          )}
-          {resolution?.cloudFallbackNote && (
-            <p className="text-[10px] font-medium text-[#D97706]">
-              {resolution.cloudFallbackNote}
-            </p>
-          )}
-        </div>
+        {deltaNotice && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex items-center gap-1.5 rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] px-3 py-2 text-[11px] font-semibold text-[#059669]"
+          >
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+            <span>{deltaNotice}</span>
+          </div>
+        )}
         <FocusPanel
           form={activeForm}
           isActive={isActive}
+          initialLanguage={language}
+          jumpToFieldId={jumpToFieldId}
+          onJumpHandled={() => setJumpToFieldId(null)}
+          onRefreshOptions={handleRefreshOptions}
           onFormChange={setActiveForm}
+          onFieldCommit={handleFieldCommit}
           onActiveFieldsChange={setActiveFieldIds}
           onExit={leaveFocus}
           onConfirm={confirmValues}
@@ -212,22 +360,19 @@ export default function FocusEntry({ activePersona, isActive = true }: FocusEntr
   if (view === 'done' && completion) {
     const isSuccess = completion.kind === 'success';
     return (
-      <section className="rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-xs">
-        <p className="mb-3 text-[11px] font-semibold text-[#475569]">
-          Filling with: <span className="text-[#331E6D]">{fillingPersona?.label ?? fillingPersona?.fullName ?? 'No persona selected'}</span>
-        </p>
+      <section className="space-y-3 rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-sm">
         <div
           role="status"
           aria-live="polite"
-          className={`rounded-xl border px-3 py-2.5 text-xs font-semibold ${
+          className={`rounded-xl border px-3 py-3 text-xs font-semibold ${
             isSuccess
               ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#059669]'
               : 'border-[#FDE68A] bg-[#FFFBEB] text-[#D97706]'
           }`}
         >
-          {completion.message}
+          <p>{completion.message}</p>
           {completion.failedFields.length > 0 && (
-            <ul className="mt-1 list-inside list-disc font-medium">
+            <ul className="mt-2 list-inside list-disc space-y-0.5 font-medium">
               {completion.failedFields.map((field) => <li key={field}>{field}</li>)}
             </ul>
           )}
@@ -235,77 +380,21 @@ export default function FocusEntry({ activePersona, isActive = true }: FocusEntr
         <button
           type="button"
           onClick={leaveFocus}
-          className="mt-3 rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#475569] transition hover:bg-[#F8F9FC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40"
+          className="w-full rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-bold text-[#331E6D] transition hover:bg-[#F3F0FF] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40"
         >
-          Back to Forms
+          Done
         </button>
       </section>
     );
   }
 
   return (
-    <section className="space-y-3 rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-xs">
+    <section className="space-y-3 rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-sm">
       <div>
-        <h2 className="text-sm font-bold text-[#1E1B4B]">Focus Mode</h2>
+        <h2 className="text-sm font-bold text-[#1E1B4B]">Guided Form Filling</h2>
         <p className="mt-1 text-[11px] leading-relaxed text-[#475569]">
-          Fill forms step by step. Vault values never leave your browser and nothing is submitted without your OK.
+          Answer simple step-by-step cards with voice support. Private fields like passwords and OTPs are never touched, and nothing is submitted without you.
         </p>
-        <p aria-live="polite" className="mt-2 text-[11px] font-semibold text-[#475569]">
-          Filling with: <span className="text-[#331E6D]">{fillingPersona?.label ?? fillingPersona?.fullName ?? 'No persona selected'}</span>
-        </p>
-      </div>
-
-      <div className="space-y-2 rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] p-2.5 text-[11px]">
-        <div className="flex items-center justify-between gap-2">
-          <span className="font-semibold text-[#475569]">Label language</span>
-          <div className="inline-flex rounded-lg bg-[#E2E8F0]/70 p-0.5 text-[10px] font-bold" aria-label="Label language">
-            {FOCUS_LANGUAGES.map((lang) => (
-              <button
-                key={lang.code}
-                type="button"
-                aria-pressed={language === lang.code}
-                onClick={() => setLanguage(lang.code)}
-                className={`rounded-md px-2 py-0.5 transition ${
-                  language === lang.code
-                    ? 'bg-white text-[#331E6D] shadow-xs'
-                    : 'text-[#64748B] hover:text-[#1E1B4B]'
-                }`}
-              >
-                {lang.code}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <label className="flex cursor-pointer items-center justify-between gap-2">
-          <span className="font-semibold text-[#475569]">On-device only (no cloud AI)</span>
-          <input
-            type="checkbox"
-            checked={onDeviceOnly}
-            onChange={() => void handleToggleOnDeviceOnly()}
-            className="h-3.5 w-3.5 accent-[#331E6D]"
-          />
-        </label>
-
-        {nanoStatus === 'downloadable' && (
-          <button
-            type="button"
-            onClick={() => void handleEnableNano()}
-            className="w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-[10px] font-bold text-[#331E6D] transition hover:bg-[#F1F5F9]"
-          >
-            Enable on-device mode (download Gemini Nano)
-          </button>
-        )}
-        {nanoStatus === 'downloading' && (
-          <p className="text-[10px] font-medium text-[#331E6D]">
-            Downloading on-device AI{nanoProgress !== null ? ` (${nanoProgress}%)` : '…'}
-          </p>
-        )}
-        {nanoStatus === 'available' && (
-          <p className="text-[10px] font-medium text-[#059669]">
-            On-device AI (Gemini Nano) ready for English fields.
-          </p>
-        )}
       </div>
 
       {scanReason && (
@@ -318,10 +407,70 @@ export default function FocusEntry({ activePersona, isActive = true }: FocusEntr
         type="button"
         onClick={() => void startLiveForm()}
         disabled={scanning}
-        className="pp-cta-gradient w-full rounded-xl px-3 py-2 text-xs font-bold text-white shadow-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/50 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+        className="pp-cta-gradient inline-flex w-full items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-bold text-white shadow-sm transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/50 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
       >
-        {scanning ? 'Analyzing form fields…' : 'Start Focus Mode'}
+        <Sparkles className="h-3.5 w-3.5" />
+        {scanning ? 'Opening guided form…' : 'Start Guided Filling'}
       </button>
+
+      <details className="rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] px-3 py-2 text-[11px]">
+        <summary className="flex cursor-pointer items-center gap-1.5 font-semibold text-[#475569] focus-visible:outline-none">
+          <Settings2 className="h-3.5 w-3.5 text-[#331E6D]" />
+          Language &amp; privacy options
+        </summary>
+        <div className="mt-2.5 space-y-2.5 border-t border-[#E2E8F0] pt-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-[#475569]">Language</span>
+            <div className="inline-flex rounded-lg bg-[#E2E8F0]/70 p-0.5 text-[10px] font-bold" aria-label="Language">
+              {FOCUS_LANGUAGES.map((lang) => (
+                <button
+                  key={lang.code}
+                  type="button"
+                  aria-pressed={language === lang.code}
+                  onClick={() => setLanguage(lang.code)}
+                  className={`rounded-md px-2 py-0.5 transition cursor-pointer ${
+                    language === lang.code
+                      ? 'bg-white text-[#331E6D] shadow-xs'
+                      : 'text-[#64748B] hover:text-[#1E1B4B]'
+                  }`}
+                >
+                  {lang.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <label className="flex cursor-pointer items-center justify-between gap-2">
+            <span className="font-semibold text-[#475569]">Keep all assistance on this device</span>
+            <input
+              type="checkbox"
+              checked={onDeviceOnly}
+              onChange={() => void handleToggleOnDeviceOnly()}
+              className="h-3.5 w-3.5 accent-[#331E6D]"
+            />
+          </label>
+
+          {nanoStatus === 'downloadable' && (
+            <button
+              type="button"
+              onClick={() => void handleEnableNano()}
+              className="w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-[10px] font-bold text-[#331E6D] transition hover:bg-[#F3F0FF] cursor-pointer"
+            >
+              Enable offline AI assistant
+            </button>
+          )}
+          {nanoStatus === 'downloading' && (
+            <p className="text-[10px] font-medium text-[#331E6D]">
+              Setting up offline assistant{nanoProgress !== null ? ` (${nanoProgress}%)` : '…'}
+            </p>
+          )}
+          {nanoStatus === 'available' && (
+            <p className="text-[10px] font-semibold text-[#059669]">
+              Offline assistant ready on this device.
+            </p>
+          )}
+        </div>
+      </details>
     </section>
   );
 }

@@ -15,6 +15,8 @@ export interface AiFieldClassification {
   id: string;
   vaultKey: FocusVaultKey | 'none';
   cleanLabel?: string;
+  groupTitle?: string;
+  question?: string;
   confidence: number;
   provider: 'nano' | 'gemini-flash';
 }
@@ -274,6 +276,8 @@ async function classifyWithGeminiFlash(
         id?: unknown;
         vault_key?: unknown;
         clean_label?: unknown;
+        group_title?: unknown;
+        question?: unknown;
         confidence?: unknown;
       }>;
     };
@@ -300,6 +304,8 @@ async function classifyWithGeminiFlash(
         id: item.id,
         vaultKey,
         cleanLabel: stripHtmlAndControlChars(item.clean_label),
+        groupTitle: stripHtmlAndControlChars(item.group_title),
+        question: stripHtmlAndControlChars(item.question),
         confidence: numericConfidence,
         provider: 'gemini-flash',
       });

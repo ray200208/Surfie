@@ -5,6 +5,8 @@ export interface FocusFillItem {
   kind: ScannedFieldKind;
   value: string;
   optionSelectors?: Record<string, string>;
+  /** True only when live-syncing a field explicitly edited by the user in Focus Mode. */
+  allowOverwrite?: boolean;
 }
 
 export interface FocusFillFieldsRequest {

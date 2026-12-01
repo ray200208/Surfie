@@ -30,6 +30,7 @@ export interface ScannedField {
   options: ScannedOption[];
   nearbyText?: string;
   customWidget?: boolean;
+  visualSectionIndex?: number;
 }
 
 export interface ExcludedScannedField {

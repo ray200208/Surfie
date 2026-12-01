@@ -7,7 +7,8 @@ export interface MatchableOption {
 const SYNONYM_GROUPS: string[][] = [
   ['male', 'm', 'man', 'boy', 'पुरुष', 'ஆண்'],
   ['female', 'f', 'woman', 'girl', 'महिला', 'स्त्री', 'பெண்'],
-  ['other', 'non-binary', 'non binary', 'अन्य', 'மற்றவை'],
+  ['transgender', 'trans', 'third gender', 'tg', 't', 'non-binary', 'non binary', 'ट्रांसजेंडर', 'तृतीय लिंग', 'திருநங்கை'],
+  ['other', 'others', 'अन्य', 'மற்றவை'],
   ['yes', 'y', 'true', 'agree', 'हाँ', 'हां', 'ஆம்'],
   ['no', 'n', 'false', 'disagree', 'नहीं', 'இல்லை'],
   ['india', 'in', 'ind', 'bharat', 'भारत', 'இந்தியா'],
@@ -20,6 +21,11 @@ function normalizeToken(value: string): string {
 function synonymGroupFor(value: string): string[] | undefined {
   const norm = normalizeToken(value);
   return SYNONYM_GROUPS.find((group) => group.includes(norm));
+}
+
+function hasWholeWordMatch(haystack: string, needle: string): boolean {
+  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(^|\\b|\\s)${escaped}(\\b|\\s|$)`, 'i').test(haystack);
 }
 
 export function matchOptionByValueOrLabel<T extends MatchableOption>(
@@ -46,14 +52,17 @@ export function matchOptionByValueOrLabel<T extends MatchableOption>(
     if (synonymMatch) return synonymMatch;
   }
 
+  // Whole-word match only so "male" NEVER accidentally matches "female"!
   if (norm.length >= 3) {
-    const partial = options.find((opt) => {
+    const wordMatch = options.find((opt) => {
       const val = normalizeToken(opt.value);
       const lbl = normalizeToken(opt.label);
-      return (val.length >= 3 && (val.includes(norm) || norm.includes(val))) ||
-        (lbl.length >= 3 && (lbl.includes(norm) || norm.includes(lbl)));
+      return (
+        (val.length >= 3 && (hasWholeWordMatch(val, norm) || hasWholeWordMatch(norm, val))) ||
+        (lbl.length >= 3 && (hasWholeWordMatch(lbl, norm) || hasWholeWordMatch(norm, lbl)))
+      );
     });
-    if (partial) return partial;
+    if (wordMatch) return wordMatch;
   }
 
   return undefined;

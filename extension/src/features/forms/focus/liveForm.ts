@@ -1,5 +1,9 @@
 import type { LanguageCode, PersonaProfile } from '../../../shared/types';
-import { classifyLeftoverFields, type AiFieldClassification } from './aiClassifier';
+import {
+  classifyLeftoverFields,
+  type AiFieldClassification,
+  type ClassifyBatchResult,
+} from './aiClassifier';
 import { AUTO_FILL_MIN_CONFIDENCE } from './constants';
 import {
   detectNamePart,
@@ -12,7 +16,8 @@ import {
   matchFieldByRules,
   normalizeAscii,
 } from './fieldRules';
-import { isSensitiveField } from './plan';
+import { autoFillFromVault, isSensitiveField } from './plan';
+import { buildPlainQuestion } from './plainQuestion';
 import { scanPage } from './scanClient';
 import type { FocusScanPageResponse, ScannedField } from './scanMessages';
 import {
@@ -31,15 +36,45 @@ import {
   type FocusVaultKey,
 } from './types';
 
-const PERSONAL_GROUP_WORDS = ['name', 'dob', 'birth', 'birthday', 'gender', 'address', 'citizenship'];
-const ACADEMIC_GROUP_WORDS = [
-  'college', 'university', 'institution', 'school', 'student', 'usn', 'prn', 'srn', 'roll', 'course',
-  'degree', 'program', 'gpa', 'grade', 'graduation',
+const FAMILY_GROUP_WORDS = [
+  'father', 'mother', 'parent', 'guardian', 'spouse', 'husband', 'wife', 'nominee', 'emergency',
+  'पिता', 'माता', 'अभिभावक', 'தந்தை', 'தாய்', 'பாதுகாவலர்',
 ];
-const CONTACT_GROUP_WORDS = ['email', 'mail', 'phone', 'mobile', 'telephone', 'whatsapp', 'contact'];
-const CONSENT_WORDS = /\b(agree|terms|consent|accept|privacy policy|i declare|i confirm|newsletter|marketing|subscribe)\b/i;
+const ADDRESS_GROUP_WORDS = [
+  'address', 'street', 'locality', 'landmark', 'house', 'flat', 'apartment', 'city', 'town',
+  'village', 'district', 'taluk', 'tehsil', 'state', 'province', 'country', 'pincode', 'pin code',
+  'postal', 'zip', 'zipcode', 'zip code', 'correspondence', 'permanent', 'residing',
+];
+const IDENTITY_GROUP_WORDS = [
+  'name', 'dob', 'birth', 'birthday', 'age', 'gender', 'sex', 'marital', 'nationality',
+  'citizenship', 'religion', 'caste', 'category', 'blood', 'disability', 'pwd', 'title', 'salutation',
+];
+const CONTACT_GROUP_WORDS = [
+  'email', 'mail', 'phone', 'mobile', 'telephone', 'whatsapp', 'contact', 'alt phone', 'alternate',
+];
+const ACADEMIC_GROUP_WORDS = [
+  'college', 'university', 'institution', 'institute', 'school', 'student', 'usn', 'prn', 'srn',
+  'roll', 'registration', 'enrollment', 'enrolment', 'course', 'degree', 'program', 'branch',
+  'stream', 'department', 'semester', 'batch', 'gpa', 'cgpa', 'grade', 'marks', 'percentage',
+  'board', 'graduation', 'passing year', 'qualification', 'education', 'academic', 'class',
+];
+const WORK_GROUP_WORDS = [
+  'company', 'employer', 'designation', 'occupation', 'profession', 'experience', 'salary',
+  'ctc', 'skills', 'linkedin', 'github', 'portfolio', 'resume', 'employment', 'job', 'work',
+];
+const PREFERENCES_GROUP_WORDS = [
+  'center', 'centre', 'exam city', 'hostel', 'transport', 'quota', 'medium', 'language', 'slot',
+  'shift', 'preference', 'preferred', 'referral', 'hear about', 'source', 'session', 'track',
+];
+const CONSENT_WORDS = /\b(agree|terms|consent|accept|privacy policy|i declare|i confirm|declaration|undertaking|newsletter|marketing|subscribe)\b/i;
+
+const GENERIC_HEADING_PATTERN =
+  /^(registration|application|sign\s*up|register|apply\s*now|form|student\s*form|online\s*form|create\s*account|welcome|home|submit|details)$/i;
 
 function hasKeyword(descriptor: string, keyword: string): boolean {
+  if (/[^\x00-\x7F]/.test(keyword)) {
+    return descriptor.toLowerCase().includes(keyword.toLowerCase());
+  }
   const normalizedDescriptor = ` ${normalizeAscii(descriptor)} `;
   const normalizedKeyword = normalizeAscii(keyword);
   return Boolean(normalizedKeyword) && normalizedDescriptor.includes(` ${normalizedKeyword} `);
@@ -60,29 +95,119 @@ function inputTypeFor(element: ScannedField): FocusFieldInputType {
   }
 }
 
-function keywordGroup(descriptor: string): { id: string; title: string } {
+function semanticGroup(descriptor: string, isConsent: boolean): { id: string; title: string } {
+  if (isConsent) return { id: 'consent', title: 'Declarations & Consent' };
+  if (FAMILY_GROUP_WORDS.some((word) => hasKeyword(descriptor, word))) {
+    return { id: 'family', title: 'Parent & Guardian Details' };
+  }
+  if (ADDRESS_GROUP_WORDS.some((word) => hasKeyword(descriptor, word))) {
+    return { id: 'address', title: 'Address Details' };
+  }
   if (CONTACT_GROUP_WORDS.some((word) => hasKeyword(descriptor, word))) {
-    return { id: 'contact', title: 'Contact' };
+    return { id: 'contact', title: 'Contact Details' };
   }
   if (ACADEMIC_GROUP_WORDS.some((word) => hasKeyword(descriptor, word))) {
-    return { id: 'academic', title: 'Academic' };
+    return { id: 'academic', title: 'Education & Academic' };
   }
-  if (PERSONAL_GROUP_WORDS.some((word) => hasKeyword(descriptor, word))) {
-    return { id: 'personal', title: 'Personal' };
+  if (WORK_GROUP_WORDS.some((word) => hasKeyword(descriptor, word))) {
+    return { id: 'work', title: 'Work & Experience' };
   }
-  return { id: 'other', title: 'Other' };
+  if (IDENTITY_GROUP_WORDS.some((word) => hasKeyword(descriptor, word))) {
+    return { id: 'identity', title: 'Basic Details' };
+  }
+  if (PREFERENCES_GROUP_WORDS.some((word) => hasKeyword(descriptor, word))) {
+    return { id: 'preferences', title: 'Preferences & Choices' };
+  }
+  return { id: 'additional', title: 'Additional Details' };
 }
 
-function groupFor(element: ScannedField, resolvedLabel: string): FocusGroup {
-  const title = element.groupHint.trim();
-  if (!title) {
-    return {
-      ...keywordGroup(`${resolvedLabel} ${element.name} ${element.placeholder}`),
-      fieldIds: [],
-    };
+function resolveSectionTitle(
+  element: Pick<ScannedField, 'groupHint' | 'name' | 'placeholder'>,
+  resolvedLabel: string,
+  isConsent: boolean,
+  aiGroupTitle?: string
+): string {
+  if (isConsent) return 'Declarations & Consent';
+
+  // 1. Explicit webpage section heading (e.g. "Permanent Address" vs "Correspondence Address")
+  const explicitHeading = element.groupHint.trim();
+  if (explicitHeading && explicitHeading.length <= 48 && !GENERIC_HEADING_PATTERN.test(explicitHeading)) {
+    return explicitHeading;
   }
-  const id = `section-${normalizeAscii(title).replace(/\s+/g, '-') || 'form'}`;
-  return { id, title, fieldIds: [] };
+
+  // 2. AI-assigned group title (when Gemini Flash classified the field)
+  const cleanAiGroup = aiGroupTitle?.trim();
+  if (cleanAiGroup && cleanAiGroup.length <= 48) {
+    return cleanAiGroup;
+  }
+
+  // 3. Semantic category fallback
+  const descriptor = `${resolvedLabel} ${element.name} ${element.placeholder}`;
+  return semanticGroup(descriptor, isConsent).title;
+}
+
+function isCoupledToPrevious(
+  field: Pick<FocusField, 'label' | 'inputType' | 'namePart'>,
+  prevField: Pick<FocusField, 'label' | 'inputType' | 'namePart'> | undefined
+): boolean {
+  if (!prevField) return false;
+  if (/\(confirm again\)/i.test(field.label)) return true;
+  if (/\(if other \/ specify\)/i.test(field.label)) return true;
+  if (
+    (field.namePart === 'middle' || field.namePart === 'last') &&
+    (prevField.namePart === 'first' || prevField.namePart === 'middle')
+  ) {
+    return true;
+  }
+  const curNorm = normalizeAscii(field.label);
+  const prevNorm = normalizeAscii(prevField.label);
+  if (
+    /(state|district|city|town|pin|postal|zip)/.test(curNorm) &&
+    /(country|state|district|city|address)/.test(prevNorm)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Groups fields in natural top-to-bottom DOM order while keeping consecutive related fields
+ * and tightly coupled pairs (Confirm, If Other, First/Last Name, State->District->City) together.
+ */
+function buildOrderedGroups(
+  fields: FocusField[],
+  sectionTitles: string[],
+  visualSections: (number | undefined)[]
+): FocusGroup[] {
+  const groups: FocusGroup[] = [];
+  let runCounter = 0;
+
+  for (let i = 0; i < fields.length; i += 1) {
+    const field = fields[i];
+    const prevField = i > 0 ? fields[i - 1] : undefined;
+    const title = sectionTitles[i] || 'Additional Details';
+    const prevTitle = i > 0 ? sectionTitles[i - 1] : '';
+    const visualSec = visualSections[i];
+    const prevVisualSec = i > 0 ? visualSections[i - 1] : undefined;
+
+    const coupled = isCoupledToPrevious(field, prevField);
+    const sameTitle =
+      groups.length > 0 &&
+      normalizeAscii(title) === normalizeAscii(prevTitle) &&
+      (title !== 'Additional Details' || visualSec === prevVisualSec);
+
+    if (groups.length > 0 && (coupled || sameTitle)) {
+      const currentGroup = groups[groups.length - 1];
+      field.groupId = currentGroup.id;
+      currentGroup.fieldIds.push(field.id);
+    } else {
+      const id = `grp-${normalizeAscii(title).replace(/\s+/g, '-') || 'form'}-${runCounter++}`;
+      field.groupId = id;
+      groups.push({ id, title, fieldIds: [field.id] });
+    }
+  }
+
+  return groups;
 }
 
 export interface ResolutionStats {
@@ -97,6 +222,7 @@ export interface ResolutionStats {
 interface BuildOptions {
   siteMemory?: Record<string, LearnedFieldMemory>;
   aiClassifications?: Map<string, AiFieldClassification>;
+  language?: LanguageCode;
 }
 
 function buildAdapterResult(
@@ -109,10 +235,12 @@ function buildAdapterResult(
   stats: Omit<ResolutionStats, 'cloudFallbackNote'>;
 } {
   const fields: FocusField[] = [];
-  const groups = new Map<string, FocusGroup>();
+  const sectionTitles: string[] = [];
+  const visualSections: (number | undefined)[] = [];
   const excluded: { label: string; reason: string }[] = [];
   const siteMemory = options.siteMemory ?? {};
   const aiClassifications = options.aiClassifications ?? new Map<string, AiFieldClassification>();
+  const language: LanguageCode = options.language ?? 'EN';
 
   let memoryHits = 0;
   let ruleHits = 0;
@@ -192,7 +320,8 @@ function buildAdapterResult(
     }
 
     // 2. Confirm / re-enter fields -> always clarify as "(confirm again)"
-    if (isConfirmField(`${resolvedLabel} ${element.name} ${element.placeholder}`)) {
+    const isConfirm = isConfirmField(`${resolvedLabel} ${element.name} ${element.placeholder}`);
+    if (isConfirm) {
       if (looksLikeJunkLabel(resolvedLabel) && prevResolvedLabel) {
         resolvedLabel = `Confirm ${prevResolvedLabel}`;
       }
@@ -202,7 +331,6 @@ function buildAdapterResult(
     }
 
     // 3. Name disambiguation: never auto-fill non-user names (mother/father/guardian/etc.)
-    //    and preserve first / middle / last namePart for the user's own name fields.
     if (vaultKey === 'fullName' && isNonUserNameField(fullDescriptor)) {
       vaultKey = undefined;
       confidence = 0;
@@ -212,21 +340,39 @@ function buildAdapterResult(
         ? ruleMatch.namePart ?? detectNamePart({ ...element, label: resolvedLabel })
         : undefined;
 
-    const group = groupFor(element, resolvedLabel);
     const descriptor = `${resolvedLabel} ${element.name} ${element.placeholder} ${element.groupHint}`;
+    const consent =
+      inputType === 'checkbox' || inputType === 'multiselect'
+        ? CONSENT_WORDS.test(descriptor)
+        : undefined;
+    const sectionTitle = resolveSectionTitle(element, resolvedLabel, Boolean(consent), aiMatch?.groupTitle);
+    const question =
+      aiMatch?.question ||
+      buildPlainQuestion(
+        {
+          label: resolvedLabel,
+          inputType,
+          vaultKey,
+          namePart,
+          isConfirm,
+          isFollowUp: isFollowUpText,
+          consent,
+        },
+        language
+      );
+
     const field: FocusField = {
       id: element.id || `live-field-${index}`,
       label: resolvedLabel,
+      question,
       inputType,
       required: isFollowUpText ? false : element.required,
-      groupId: group.id,
+      groupId: 'pending',
       ...(vaultKey ? { vaultKey } : {}),
       ...(namePart ? { namePart } : {}),
       ...(dateFormatHint ? { dateFormatHint } : {}),
       ...(element.options.length ? { options: element.options.map((option) => ({ ...option })) } : {}),
-      ...(inputType === 'checkbox' || inputType === 'multiselect'
-        ? { consent: CONSENT_WORDS.test(descriptor) }
-        : {}),
+      ...(consent !== undefined ? { consent } : {}),
       value: '',
       source: null,
       confidence: element.customWidget ? 0 : confidence,
@@ -243,13 +389,19 @@ function buildAdapterResult(
       return;
     }
     fields.push(field);
-    const existing = groups.get(group.id);
-    if (existing) existing.fieldIds.push(field.id);
-    else groups.set(group.id, { ...group, fieldIds: [field.id] });
+    sectionTitles.push(sectionTitle);
+    visualSections.push(element.visualSectionIndex);
   });
 
+  const orderedGroups = buildOrderedGroups(fields, sectionTitles, visualSections);
+
   return {
-    form: { id: 'live-page-form', title: 'Page form', fields, groups: Array.from(groups.values()) },
+    form: {
+      id: 'live-page-form',
+      title: 'Page form',
+      fields,
+      groups: orderedGroups,
+    },
     excluded,
     stats: { memoryHits, ruleHits, nanoHits, cloudHits, unresolvedCount },
   };
@@ -262,6 +414,8 @@ export function toFocusForm(elements: ScannedField[], persona: PersonaProfile): 
 export interface LiveFormScanResult {
   ok: boolean;
   form: FocusForm | null;
+  rawElements: ScannedField[];
+  leftovers: ScannedField[];
   excluded: FocusScanPageResponse['excluded'];
   stats: FocusScanPageResponse['stats'];
   pageTitle: string;
@@ -280,34 +434,13 @@ const EMPTY_PERSONA: PersonaProfile = {
   id: 'personal', label: 'Local Persona', fullName: '', email: '', phone: '',
 };
 
-export async function scanActivePageForm(
-  persona: PersonaProfile = EMPTY_PERSONA,
-  options: ScanActiveFormOptions = {}
-): Promise<LiveFormScanResult> {
-  // Step 1: Scan the page DOM
-  const scan = await scanPage();
-  if (!scan.ok) {
-    return {
-      ok: false,
-      form: null,
-      excluded: scan.excluded,
-      stats: scan.stats,
-      pageTitle: scan.pageTitle,
-      pageUrl: scan.pageUrl,
-      reason: scan.reason ?? 'This page could not be scanned. Open a regular webpage and try again.',
-    };
-  }
-
-  // Step 2: Check site memory for this origin + pathname
-  const siteMemory = await getSiteMemory(scan.pageUrl);
-  const savedPrefs = await getFormsAiPreferences();
-  const language: LanguageCode = options.language ?? 'EN';
-  const onDeviceOnly = options.onDeviceOnly ?? savedPrefs.onDeviceOnly;
-  const nanoEnabled = options.nanoEnabled ?? savedPrefs.nanoEnabled;
-
-  // Step 3: Find leftovers that neither site memory nor high-confidence rules resolved
+function selectLeftovers(
+  elements: ScannedField[],
+  siteMemory: Record<string, LearnedFieldMemory>,
+  language: LanguageCode
+): ScannedField[] {
   const leftovers: ScannedField[] = [];
-  for (const element of scan.elements) {
+  for (const element of elements) {
     const fingerprint = buildFieldFingerprint(element);
     if (siteMemory[fingerprint]) continue;
     const rule = matchFieldByRules(element);
@@ -317,40 +450,44 @@ export async function scanActivePageForm(
       leftovers.push(element);
     }
   }
+  return leftovers;
+}
 
-  // Step 4: Ask AI only for leftovers (never sends vault data or user-typed values)
-  const aiBatch = await classifyLeftoverFields(leftovers, {
-    pageTitle: scan.pageTitle,
-    language,
-    onDeviceOnly,
-    nanoEnabled,
-  });
-
-  // Persist confident AI classifications into site memory for instant future visits
-  if (scan.pageUrl && aiBatch.classifications.size > 0) {
-    const learnedUpdates: Record<string, { vaultKey: FocusVaultKey | 'none'; cleanLabel?: string }> = {};
-    for (const element of leftovers) {
-      const match = aiBatch.classifications.get(element.id);
-      if (!match) continue;
-      if (match.vaultKey !== 'none' && match.confidence < AUTO_FILL_MIN_CONFIDENCE) continue;
-      const fp = buildFieldFingerprint(element);
-      learnedUpdates[fp] = {
-        vaultKey: match.vaultKey,
-        cleanLabel: match.cleanLabel,
-      };
-    }
-    await saveSiteMemoryEntries(scan.pageUrl, learnedUpdates);
+/**
+ * Instant (<50ms) scan + Site Memory + Deterministic Rules so Focus Mode opens immediately
+ * with zero waiting, while `classifyLeftoversInBackground` upgrades unknown fields asynchronously.
+ */
+export async function scanActivePageFormFast(
+  persona: PersonaProfile = EMPTY_PERSONA,
+  options: ScanActiveFormOptions = {}
+): Promise<LiveFormScanResult> {
+  const scan = await scanPage();
+  if (!scan.ok) {
+    return {
+      ok: false,
+      form: null,
+      rawElements: [],
+      leftovers: [],
+      excluded: scan.excluded,
+      stats: scan.stats,
+      pageTitle: scan.pageTitle,
+      pageUrl: scan.pageUrl,
+      reason: scan.reason ?? 'This page could not be scanned. Open a regular webpage and try again.',
+    };
   }
 
-  const adapted = buildAdapterResult(scan.elements, persona, {
-    siteMemory,
-    aiClassifications: aiBatch.classifications,
-  });
+  const language: LanguageCode = options.language ?? 'EN';
+  const siteMemory = await getSiteMemory(scan.pageUrl);
+  const leftovers = selectLeftovers(scan.elements, siteMemory, language);
+  const adapted = buildAdapterResult(scan.elements, persona, { siteMemory, language });
   const excluded = [...scan.excluded, ...adapted.excluded];
+
   if (adapted.form.fields.length === 0) {
     return {
       ok: false,
       form: null,
+      rawElements: scan.elements,
+      leftovers: [],
       excluded,
       stats: scan.stats,
       pageTitle: scan.pageTitle,
@@ -362,12 +499,283 @@ export async function scanActivePageForm(
   return {
     ok: true,
     form: { ...adapted.form, title: scan.pageTitle || adapted.form.title },
+    rawElements: scan.elements,
+    leftovers,
     excluded,
     stats: scan.stats,
     pageTitle: scan.pageTitle,
     pageUrl: scan.pageUrl,
+    resolution: adapted.stats,
+  };
+}
+
+/**
+ * Background AI classification for leftover fields (never blocks Focus Mode startup).
+ * Persists confident classifications into Site Memory for instant future visits.
+ */
+export async function classifyLeftoversInBackground(
+  leftovers: ScannedField[],
+  pageTitle: string,
+  pageUrl: string | undefined,
+  options: ScanActiveFormOptions = {}
+): Promise<ClassifyBatchResult> {
+  if (leftovers.length === 0) {
+    return { classifications: new Map(), usedNanoCount: 0, usedCloudCount: 0 };
+  }
+  const savedPrefs = await getFormsAiPreferences();
+  const language: LanguageCode = options.language ?? 'EN';
+  const onDeviceOnly = options.onDeviceOnly ?? savedPrefs.onDeviceOnly;
+  const nanoEnabled = options.nanoEnabled ?? savedPrefs.nanoEnabled;
+
+  const aiBatch = await classifyLeftoverFields(leftovers, {
+    pageTitle,
+    language,
+    onDeviceOnly,
+    nanoEnabled,
+  });
+
+  if (pageUrl && aiBatch.classifications.size > 0) {
+    const learnedUpdates: Record<string, { vaultKey: FocusVaultKey | 'none'; cleanLabel?: string }> = {};
+    for (const element of leftovers) {
+      const match = aiBatch.classifications.get(element.id);
+      if (!match) continue;
+      if (match.vaultKey !== 'none' && match.confidence < AUTO_FILL_MIN_CONFIDENCE) continue;
+      const fp = buildFieldFingerprint(element);
+      learnedUpdates[fp] = {
+        vaultKey: match.vaultKey,
+        cleanLabel: match.cleanLabel,
+      };
+    }
+    await saveSiteMemoryEntries(pageUrl, learnedUpdates);
+  }
+
+  return aiBatch;
+}
+
+/**
+ * Silently merges background AI results into an active FocusForm without overwriting
+ * any answer the user already typed or edited.
+ */
+export function applyAiUpgradesToForm(
+  currentForm: FocusForm,
+  rawElements: ScannedField[],
+  classifications: Map<string, AiFieldClassification>,
+  persona: PersonaProfile,
+  language: LanguageCode = 'EN'
+): FocusForm {
+  if (classifications.size === 0) return currentForm;
+  const rawById = new Map(rawElements.map((el) => [el.id, el]));
+  let changed = false;
+
+  const nextFields = currentForm.fields.map((field) => {
+    const aiMatch = classifications.get(field.id);
+    if (!aiMatch) return field;
+    const raw = rawById.get(field.id);
+    const nextLabel = aiMatch.cleanLabel || field.label;
+    const nextQuestion =
+      aiMatch.question ||
+      buildPlainQuestion(
+        {
+          label: nextLabel,
+          inputType: field.inputType,
+          vaultKey: aiMatch.vaultKey === 'none' ? field.vaultKey : aiMatch.vaultKey,
+          namePart: field.namePart,
+          consent: field.consent,
+        },
+        language
+      );
+
+    // Never overwrite a field the user already edited manually
+    if (field.source === 'user' || field.value.trim() !== '') {
+      if (nextLabel === field.label && nextQuestion === field.question) return field;
+      changed = true;
+      return { ...field, label: nextLabel, question: nextQuestion };
+    }
+
+    const candidateVaultKey = aiMatch.vaultKey === 'none' ? undefined : aiMatch.vaultKey;
+    const descriptor = `${nextLabel} ${raw?.name ?? ''} ${raw?.placeholder ?? ''} ${raw?.nearbyText ?? ''}`;
+    const safeVaultKey =
+      candidateVaultKey === 'fullName' && isNonUserNameField(descriptor)
+        ? undefined
+        : candidateVaultKey;
+    const namePart =
+      safeVaultKey === 'fullName' && raw
+        ? detectNamePart({ ...raw, label: nextLabel })
+        : field.namePart;
+
+    changed = true;
+    return {
+      ...field,
+      label: nextLabel,
+      question: nextQuestion,
+      ...(safeVaultKey ? { vaultKey: safeVaultKey, confidence: aiMatch.confidence } : {}),
+      ...(namePart ? { namePart } : {}),
+    };
+  });
+
+  if (!changed) return currentForm;
+
+  // Re-group fields using the upgraded AI labels & groupTitles while staying in natural DOM order!
+  const existingGroupTitles = new Map(currentForm.groups.map((g) => [g.id, g.title]));
+  const rebuiltFields = nextFields.map((f) => ({ ...f }));
+  const titles = rebuiltFields.map((field) => {
+    const raw = rawById.get(field.id);
+    const aiMatch = classifications.get(field.id);
+    if (raw) {
+      return resolveSectionTitle(raw, field.label, Boolean(field.consent), aiMatch?.groupTitle);
+    }
+    return aiMatch?.groupTitle || existingGroupTitles.get(field.groupId) || 'Additional Details';
+  });
+  const visuals = rebuiltFields.map((field) => rawById.get(field.id)?.visualSectionIndex);
+  const rebuiltGroups = buildOrderedGroups(rebuiltFields, titles, visuals);
+
+  return autoFillFromVault(
+    { ...currentForm, fields: rebuiltFields, groups: rebuiltGroups },
+    persona
+  );
+}
+
+export interface DomDeltaMergeResult {
+  form: FocusForm;
+  addedElements: ScannedField[];
+  newlyPopulatedFieldIds: string[];
+  addedCount: number;
+  removedCount: number;
+  optionsUpdatedCount: number;
+}
+
+/**
+ * Incrementally reconciles a dynamic DOM snapshot against the live FocusForm:
+ * - Keeps all user-entered answers & AI labels on unchanged fields
+ * - Refreshes dynamic dropdown/radio options (e.g. Country -> State -> City)
+ * - Removes hidden/removed fields
+ * - Adds newly revealed fields (and returns ONLY those new leftovers for delta-only AI)
+ */
+export async function mergeDomDeltaIntoForm(
+  currentForm: FocusForm,
+  snapshot: FocusScanPageResponse,
+  persona: PersonaProfile,
+  language: LanguageCode = 'EN'
+): Promise<DomDeltaMergeResult> {
+  const existingById = new Map(currentForm.fields.map((f) => [f.id, f]));
+  const siteMemory = await getSiteMemory(snapshot.pageUrl);
+  const adapted = buildAdapterResult(snapshot.elements, persona, { siteMemory, language });
+  const freshAutoFilled = autoFillFromVault(adapted.form, persona);
+
+  const mergedFields: FocusField[] = [];
+  const addedElements: ScannedField[] = [];
+  const newlyPopulatedFieldIds: string[] = [];
+  const rawById = new Map(snapshot.elements.map((el) => [el.id, el]));
+  let optionsUpdatedCount = 0;
+
+  for (const freshField of freshAutoFilled.fields) {
+    const existing = existingById.get(freshField.id);
+    if (existing) {
+      const prevCount = existing.options?.length ?? 0;
+      const nextCount = freshField.options?.length ?? 0;
+      const oldOptKey = (existing.options ?? []).map((o) => `${o.value}:${o.label}`).join('|');
+      const newOptKey = (freshField.options ?? []).map((o) => `${o.value}:${o.label}`).join('|');
+      const optionsChanged = oldOptKey !== newOptKey;
+      if (optionsChanged) optionsUpdatedCount += 1;
+      if (prevCount === 0 && nextCount > 0) {
+        newlyPopulatedFieldIds.push(freshField.id);
+      }
+
+      // Keep user edits & AI-upgraded label/question, while refreshing selector/options/required
+      const stillValidValue =
+        optionsChanged &&
+        existing.value &&
+        freshField.options?.length &&
+        !freshField.options.some((o) => o.value === existing.value)
+          ? ''
+          : existing.value;
+
+      mergedFields.push({
+        ...existing,
+        selector: freshField.selector,
+        required: freshField.required,
+        ...(freshField.options ? { options: freshField.options } : { options: undefined }),
+        value: stillValidValue,
+        source: stillValidValue === '' && optionsChanged ? null : existing.source,
+      });
+    } else {
+      mergedFields.push(freshField);
+      const raw = rawById.get(freshField.id);
+      if (raw) {
+        const fp = buildFieldFingerprint(raw);
+        if (!siteMemory[fp]) {
+          const rule = matchFieldByRules(raw);
+          if (!(rule.key && rule.confidence >= AUTO_FILL_MIN_CONFIDENCE) || looksLikeJunkLabel(raw.label)) {
+            addedElements.push(raw);
+          }
+        }
+      }
+    }
+  }
+
+  const survivingIds = new Set(mergedFields.map((f) => f.id));
+  const removedCount = currentForm.fields.filter((f) => !survivingIds.has(f.id)).length;
+  const addedCount = mergedFields.filter((f) => !existingById.has(f.id)).length;
+
+  // Rebuild groups in natural DOM order preserving each field's best title
+  const existingGroupTitle = new Map(currentForm.groups.map((g) => [g.id, g.title]));
+  const freshGroupTitle = new Map(freshAutoFilled.groups.map((g) => [g.id, g.title]));
+  const rebuiltFields = mergedFields.map((f) => ({ ...f }));
+  const titles = rebuiltFields.map((f) =>
+    existingById.has(f.id)
+      ? existingGroupTitle.get(f.groupId) ?? freshGroupTitle.get(f.groupId) ?? 'Additional Details'
+      : freshGroupTitle.get(f.groupId) ?? 'Additional Details'
+  );
+  const visuals = rebuiltFields.map((f) => rawById.get(f.id)?.visualSectionIndex);
+  const rebuiltGroups = buildOrderedGroups(rebuiltFields, titles, visuals);
+
+  return {
+    form: {
+      ...currentForm,
+      fields: rebuiltFields,
+      groups: rebuiltGroups,
+    },
+    addedElements,
+    newlyPopulatedFieldIds,
+    addedCount,
+    removedCount,
+    optionsUpdatedCount,
+  };
+}
+
+export async function scanActivePageForm(
+  persona: PersonaProfile = EMPTY_PERSONA,
+  options: ScanActiveFormOptions = {}
+): Promise<LiveFormScanResult> {
+  const fast = await scanActivePageFormFast(persona, options);
+  if (!fast.ok || !fast.form) return fast;
+
+  const aiBatch = await classifyLeftoversInBackground(
+    fast.leftovers,
+    fast.pageTitle,
+    fast.pageUrl,
+    options
+  );
+  const upgraded = applyAiUpgradesToForm(
+    fast.form,
+    fast.rawElements,
+    aiBatch.classifications,
+    persona,
+    options.language ?? 'EN'
+  );
+
+  return {
+    ...fast,
+    form: upgraded,
     resolution: {
-      ...adapted.stats,
+      memoryHits: fast.resolution?.memoryHits ?? 0,
+      ruleHits: fast.resolution?.ruleHits ?? 0,
+      nanoHits: aiBatch.usedNanoCount,
+      cloudHits: aiBatch.usedCloudCount,
+      unresolvedCount: Math.max(
+        0,
+        (fast.resolution?.unresolvedCount ?? 0) - aiBatch.usedNanoCount - aiBatch.usedCloudCount
+      ),
       cloudFallbackNote: aiBatch.cloudError,
     },
   };
@@ -391,7 +799,6 @@ export async function learnFromConfirmedForm(
     const finalValue = (confirmedValues[field.id] ?? '').trim();
     if (!finalValue) continue;
 
-    // Check if the user's confirmed value matches one of their vault fields
     const matchedVaultKey = FOCUS_VAULT_KEYS.find((key) => {
       const personaValue = persona[key];
       return (
@@ -407,7 +814,6 @@ export async function learnFromConfirmedForm(
         cleanLabel: field.label,
       };
     } else if (field.source === 'user' && field.vaultKey) {
-      // User overrode an auto-filled vault guess with a non-vault answer -> remember it's NOT that vault key
       updates[field.fingerprint] = {
         vaultKey: 'none',
         cleanLabel: field.label,

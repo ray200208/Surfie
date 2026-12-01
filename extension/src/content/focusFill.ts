@@ -303,7 +303,7 @@ function fillItem(item: FocusFillItem): string | { selector: string; reason: str
     }
     const targetValue = formatDateForTargetInput(control, item.value);
     const currentValue = control.value;
-    if (currentValue !== '' && currentValue !== targetValue) {
+    if (!item.allowOverwrite && currentValue !== '' && currentValue !== targetValue) {
       return { selector: item.selector, reason: 'page already has a value' };
     }
     if (currentValue !== targetValue) setNativeValue(control, targetValue);
@@ -336,7 +336,7 @@ function fillItem(item: FocusFillItem): string | { selector: string; reason: str
     const selectedValues = Array.from(control.selectedOptions)
       .map((option) => option.value)
       .filter((value) => value !== '');
-    if (selectedValues.length > 0 &&
+    if (!item.allowOverwrite && selectedValues.length > 0 &&
         (selectedValues.length !== desiredValues.size || selectedValues.some((value) => !desiredValues.has(value)))) {
       return { selector: item.selector, reason: 'page already has a value' };
     }
@@ -365,7 +365,7 @@ function fillItem(item: FocusFillItem): string | { selector: string; reason: str
     }
     const desired = item.value === 'true';
     const checked = isToggleChecked(control);
-    if (checked && !desired) return { selector: item.selector, reason: 'page already has a value' };
+    if (!item.allowOverwrite && checked && !desired) return { selector: item.selector, reason: 'page already has a value' };
     if (checked !== desired) activateToggle(control);
     if (isToggleChecked(control) !== desired) {
       return { selector: item.selector, reason: 'checkbox did not update — please click manually' };
@@ -381,7 +381,7 @@ function fillItem(item: FocusFillItem): string | { selector: string; reason: str
     const selected = controls.find((el) =>
       ((isInput(el) && el.type.toLowerCase() === 'radio') || isAriaRole(el, 'radio')) && isToggleChecked(el)
     );
-    if (selected && selected !== target) return { selector: item.selector, reason: 'page already has a value' };
+    if (!item.allowOverwrite && selected && selected !== target) return { selector: item.selector, reason: 'page already has a value' };
     if (!isToggleChecked(target)) activateToggle(target);
     if (!isToggleChecked(target)) {
       return { selector: item.selector, reason: 'radio choice did not stick — please select manually' };
@@ -403,7 +403,7 @@ function fillItem(item: FocusFillItem): string | { selector: string; reason: str
       chosenTargets.add(option);
     }
     const alreadyChecked = checkboxControls.filter(isToggleChecked);
-    if (alreadyChecked.length > 0 &&
+    if (!item.allowOverwrite && alreadyChecked.length > 0 &&
         (alreadyChecked.length !== chosenTargets.size || alreadyChecked.some((el) => !chosenTargets.has(el)))) {
       return { selector: item.selector, reason: 'page already has a value' };
     }

@@ -95,7 +95,7 @@ export async function fillConfirmedFields(
       {
         type: 'FOCUS_FILL_FIELDS' as const,
         items: pending.map(({ selector, kind, value, optionSelectors }) => ({
-          selector, kind, value, optionSelectors,
+          selector, kind, value, optionSelectors, allowOverwrite: true,
         })),
       },
       fallback
@@ -129,5 +129,33 @@ export async function fillConfirmedFields(
       failedFields: pending.map((field) => field.label),
       reason: error instanceof Error ? error.message : 'Could not fill the confirmed fields.',
     };
+  }
+}
+
+/**
+ * Live-sync a single non-sensitive field to the page as soon as the user picks an option
+ * in Focus Mode (so dynamic websites immediately reveal conditional fields or dependent dropdowns).
+ */
+export async function fillFieldLive(field: FocusField, value: string): Promise<void> {
+  if (!field.selector || isSensitiveField(field)) return;
+  if (!value.trim() && field.inputType !== 'checkbox') return;
+  try {
+    await sendToActiveTab(
+      {
+        type: 'FOCUS_FILL_FIELDS' as const,
+        items: [
+          {
+            selector: field.selector,
+            kind: fillKind(field),
+            value,
+            optionSelectors: optionSelectorsFor(field),
+            allowOverwrite: true,
+          },
+        ],
+      },
+      { filled: [], skipped: [] }
+    );
+  } catch {
+    // Live sync is best-effort; final confirm will still verify every field.
   }
 }

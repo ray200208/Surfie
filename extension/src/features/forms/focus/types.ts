@@ -36,6 +36,7 @@ export type NamePart = 'full' | 'first' | 'middle' | 'last';
 export interface FocusField {
   id: string;
   label: string;
+  question?: string;
   inputType: FocusFieldInputType;
   required: boolean;
   groupId: string;

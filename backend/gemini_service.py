@@ -512,7 +512,11 @@ def classify_form_fields(req: FormClassifyRequest) -> FormClassifyResponse:
         "   - 'none': anything else (father/mother/guardian name, address, gender, date of birth, comments, consent, passwords, 'other / specify' text boxes, custom questions).\n"
         "2) 'clean_label': A short, clear, plain-text display label (2-6 words, NO HTML tags) written in "
         f"{target_lang}. Use nearby_text, placeholder, and group_hint to replace ugly/generic labels like 'form_input'.\n"
-        "3) 'confidence': float between 0.0 and 1.0 reflecting how sure you are about 'vault_key' "
+        "3) 'group_title': A short 2-4 word section/card title grouping related fields together consistently "
+        "(e.g., 'Basic Details', 'Contact Details', 'Parent & Guardian Details', 'Permanent Address', 'Education Details', 'Declarations & Consent').\n"
+        "4) 'question': A friendly, simple 1-sentence spoken question for a beginner/non-technical user in "
+        f"{target_lang} (no jargon, NO HTML tags), e.g., 'What is your college roll number?' or 'When were you born?'.\n"
+        "5) 'confidence': float between 0.0 and 1.0 reflecting how sure you are about 'vault_key' "
         "(use 0.0 when vault_key is 'none', >= 0.85 only when clearly certain)."
     )
 
@@ -554,6 +558,8 @@ def classify_form_fields(req: FormClassifyRequest) -> FormClassifyResponse:
         if item.id not in allowed_ids:
             continue
         item.clean_label = re.sub(r"<[^>]*>", " ", item.clean_label or "").strip()[:100]
+        item.group_title = re.sub(r"<[^>]*>", " ", item.group_title or "").strip()[:60]
+        item.question = re.sub(r"<[^>]*>", " ", item.question or "").strip()[:160]
         cleaned_results.append(item)
     parsed.results = cleaned_results
     parsed.powered_by = f"FastAPI + {used_model}"

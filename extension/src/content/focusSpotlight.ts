@@ -143,13 +143,62 @@ function showOverlay(elements: Element[], label?: string): void {
   updatePosition();
 }
 
+function getSearchRoots(
+  root: Document | ShadowRoot,
+  visited: Set<Document | ShadowRoot> = new Set()
+): (Document | ShadowRoot)[] {
+  if (visited.has(root)) return [];
+  visited.add(root);
+  const roots: (Document | ShadowRoot)[] = [root];
+  for (const node of Array.from(root.querySelectorAll('*'))) {
+    if (node.shadowRoot) roots.push(...getSearchRoots(node.shadowRoot, visited));
+    if (node.tagName.toLowerCase() === 'iframe') {
+      try {
+        const frameDoc = (node as HTMLIFrameElement).contentDocument;
+        if (frameDoc) roots.push(...getSearchRoots(frameDoc, visited));
+      } catch {
+        // Cross-origin frame
+      }
+    }
+  }
+  return roots;
+}
+
+function visibleHighlightTarget(el: Element): Element {
+  const rect = el.getBoundingClientRect();
+  if (rect.width > 0 && rect.height > 0) return el;
+  const root = el.getRootNode();
+  if (el.id && (root instanceof Document || root instanceof ShadowRoot)) {
+    try {
+      const explicit = root.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+      if (explicit) {
+        const labelRect = explicit.getBoundingClientRect();
+        if (labelRect.width > 0 && labelRect.height > 0) return explicit;
+      }
+    } catch {
+      // Fall through
+    }
+  }
+  const wrapping = el.closest('label');
+  if (wrapping) {
+    const wrapRect = wrapping.getBoundingClientRect();
+    if (wrapRect.width > 0 && wrapRect.height > 0) return wrapping;
+  }
+  return el.parentElement ?? el;
+}
+
 function findTargets(selectors: string[]): Element[] {
   const matches = new Set<Element>();
+  const roots = getSearchRoots(document);
   for (const selector of selectors) {
-    try {
-      document.querySelectorAll(selector).forEach((element) => matches.add(element));
-    } catch {
-      // Ignore invalid selectors; a request with no matches clears the overlay.
+    for (const root of roots) {
+      try {
+        root.querySelectorAll(selector).forEach((element) => {
+          matches.add(visibleHighlightTarget(element));
+        });
+      } catch {
+        // Ignore invalid selectors; a request with no matches clears the overlay.
+      }
     }
   }
   return [...matches];
@@ -187,7 +236,9 @@ chrome.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) =
 
   targets[0].scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
   showOverlay(targets, message.label);
-  window.setTimeout(() => repositionHandler?.(), 350);
+  window.setTimeout(() => repositionHandler?.(), 140);
+  window.setTimeout(() => repositionHandler?.(), 360);
+  window.setTimeout(() => repositionHandler?.(), 650);
   const response: FocusSpotlightResponse = { ok: true, found: targets.length };
   sendResponse(response);
   return false;

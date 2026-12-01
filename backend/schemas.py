@@ -161,6 +161,8 @@ class FormFieldClassification(BaseModel):
     id: str
     vault_key: FormVaultKey = "none"
     clean_label: str = Field(default="", max_length=120)
+    group_title: str = Field(default="", max_length=60)
+    question: str = Field(default="", max_length=180)
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
 
 
