@@ -12,7 +12,7 @@ export type ExecutionLayer =
   | 'LAYER_C_DOM'
   | 'LAYER_D_VISION';
 
-export type LanguageCode = 'EN' | 'HI' | 'TA' | 'TE';
+export type LanguageCode = 'EN' | 'HI' | 'TA' | 'KN' | 'TE';
 
 export type DomainType = 'college' | 'shopping' | 'portal' | 'general';
 

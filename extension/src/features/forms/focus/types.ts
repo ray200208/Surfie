@@ -4,7 +4,7 @@ import type {
   VisibleDomElement,
 } from '../../../shared/types';
 
-export type FocusFieldSource = 'vault' | 'voice' | 'inferred' | 'user';
+export type FocusFieldSource = 'vault' | 'saved' | 'voice' | 'inferred' | 'user';
 
 export type FocusFieldInputType =
   | 'text'
@@ -51,6 +51,9 @@ export interface FocusField {
   selector?: VisibleDomElement['selector'];
   fingerprint?: string;
   needsUserAttention?: boolean;
+  suggestedVaultKey?: FocusVaultKey;
+  learnedCustomKey?: string;
+  customWidget?: boolean;
 }
 
 export interface FocusGroup {
