@@ -3,7 +3,8 @@ import type {
   FillFieldsResult,
   HighlightTarget,
   PageContext,
-  PageSectionItem,
+  PageLink,
+  PageSection,
   PageSnapshot,
   ParkingMediaType,
   PendingParkingCapture,
@@ -28,6 +29,18 @@ export type PandaMessage =
   | { type: 'CLEAR_HIGHLIGHTS' }
   | { type: 'EXTRACT_VISIBLE_DOM' }
   | { type: 'EXTRACT_PAGE_SECTIONS' }
+  | { type: 'NAVIGATE_SPOTLIGHT_STEP'; payload: { direction: 'prev' | 'next' | 'close' } }
+  | { type: 'CLICK_NAV_ELEMENT'; payload: { selector: string; fallbackText?: string } }
+  | {
+      type: 'SPOTLIGHT_BY_TEXT';
+      payload: {
+        quote: string;
+        message: string;
+        detail?: string;
+        matchNumber?: number;
+        matchTotal?: number;
+      };
+    }
   | { type: 'CAPTURE_PARKING_CONTEXT' }
   | { type: 'FILL_SAFE_FIELDS'; payload: { fields: FillFieldInstruction[] } }
   | { type: 'START_RECORDING' }
@@ -55,7 +68,9 @@ export interface PandaResponseMap {
   HIGHLIGHT_ELEMENT: { ok: boolean; matchedSelector?: string; error?: string };
   CLEAR_HIGHLIGHTS: { ok: boolean };
   EXTRACT_VISIBLE_DOM: { elements: VisibleDomElement[]; url: string };
-  EXTRACT_PAGE_SECTIONS: { sections: PageSectionItem[]; url: string; title: string };
+  EXTRACT_PAGE_SECTIONS: { url: string; title: string; sections: PageSection[]; links: PageLink[] };
+  CLICK_NAV_ELEMENT: { ok: boolean; clickedText?: string; error?: string };
+  SPOTLIGHT_BY_TEXT: { ok: boolean; matchedSelector?: string; error?: string };
   CAPTURE_PARKING_CONTEXT: {
     url: string;
     title: string;

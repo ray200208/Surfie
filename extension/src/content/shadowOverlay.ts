@@ -4,6 +4,20 @@ const SHADOW_HOST_ID = 'pandapilot-shadow-root';
 
 let activeTargetEl: Element | null = null;
 let repositionHandler: (() => void) | null = null;
+let repositionTimers: number[] = [];
+
+function notifySpotlightStep(direction: 'prev' | 'next' | 'close'): void {
+  try {
+    chrome.runtime.sendMessage(
+      { type: 'NAVIGATE_SPOTLIGHT_STEP', payload: { direction } },
+      () => {
+        void chrome.runtime.lastError;
+      }
+    );
+  } catch {
+    // Ignore when extension context is unavailable
+  }
+}
 
 function getVariantColors(variant: HighlightTarget['variant']) {
   if (variant === 'warning') {
@@ -42,6 +56,11 @@ function getOrCreateShadowRoot(): ShadowRoot {
 }
 
 export function clearHighlights(): void {
+  for (const timer of repositionTimers) {
+    window.clearTimeout(timer);
+  }
+  repositionTimers = [];
+
   if (repositionHandler) {
     window.removeEventListener('scroll', repositionHandler, true);
     window.removeEventListener('resize', repositionHandler);
@@ -55,30 +74,35 @@ export function clearHighlights(): void {
   }
 }
 
-export function highlightElement(target: HighlightTarget): {
-  ok: boolean;
-  matchedSelector?: string;
-  error?: string;
-} {
-  clearHighlights();
+function findVisibleElement(selector: string): { el: Element; matchedSelector: string } | null {
+  const trimmed = selector.trim();
+  if (!trimmed) return null;
 
-  const selectors = target.selector
+  // Try complete selector first so commas inside attribute values (e.g. [aria-label="A, B"]) stay intact.
+  try {
+    const direct = document.querySelector(trimmed);
+    if (direct) {
+      const rect = direct.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        return { el: direct, matchedSelector: trimmed };
+      }
+    }
+  } catch {
+    // Fall back to comma-separated selector list
+  }
+
+  const parts = trimmed
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
 
-  let matchedEl: Element | null = null;
-  let matchedSelector = target.selector;
-
-  for (const sel of selectors) {
+  for (const sel of parts) {
     try {
       const candidate = document.querySelector(sel);
       if (candidate) {
         const rect = candidate.getBoundingClientRect();
         if (rect.width > 0 && rect.height > 0) {
-          matchedEl = candidate;
-          matchedSelector = sel;
-          break;
+          return { el: candidate, matchedSelector: sel };
         }
       }
     } catch {
@@ -86,43 +110,73 @@ export function highlightElement(target: HighlightTarget): {
     }
   }
 
-  if (!matchedEl && target.textFallback) {
-    const needle = target.textFallback.replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 60);
-    if (needle.length >= 3) {
-      const textNodes = Array.from(
-        document.querySelectorAll('h1, h2, h3, h4, p, li, blockquote, a, button, span, div')
-      );
-      let bestMatch: Element | null = null;
-      let bestLen = Infinity;
-      for (const node of textNodes) {
-        if (node.closest(`#${SHADOW_HOST_ID}`)) continue;
-        const rect = node.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0) continue;
-        const txt = (node.textContent ?? '').replace(/\s+/g, ' ').trim();
-        if (txt.toLowerCase().includes(needle) && txt.length < bestLen) {
-          bestMatch = node;
-          bestLen = txt.length;
-        }
-      }
-      if (bestMatch) {
-        matchedEl = bestMatch;
-        matchedSelector = 'text-fallback';
-      }
+  return null;
+}
+
+function findVisibleElementByFallbackText(
+  fallbackText: string
+): { el: Element; matchedSelector: string } | null {
+  const needle = fallbackText.replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 80);
+  if (needle.length < 3) return null;
+
+  const candidates = Array.from(
+    document.querySelectorAll(
+      'h1, h2, h3, h4, h5, h6, p, li, tr, td, button, a, label, summary, [role="button"], [role="tab"], [role="link"], span, div'
+    )
+  ).filter((el) => !el.closest(`#${SHADOW_HOST_ID}`));
+
+  let best: Element | null = null;
+  let bestLen = Infinity;
+  for (const el of candidates) {
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    const text = (el.textContent ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+    if (!text || !text.includes(needle)) continue;
+    if (text.length < bestLen) {
+      best = el;
+      bestLen = text.length;
     }
   }
 
-  if (!matchedEl) {
+  if (!best) return null;
+  const tag = best.tagName.toLowerCase();
+  return { el: best, matchedSelector: best.id ? `#${best.id}` : tag };
+}
+
+export function highlightElement(target: HighlightTarget): {
+  ok: boolean;
+  matchedSelector?: string;
+  error?: string;
+} {
+  clearHighlights();
+
+  const fallback = target.fallbackText || target.textFallback;
+  const found =
+    findVisibleElement(target.selector) ??
+    (fallback ? findVisibleElementByFallbackText(fallback) : null);
+  if (!found) {
     return {
       ok: false,
       error: `No visible element matched selector "${target.selector}".`,
     };
   }
 
+  const matchedEl = found.el;
+  const matchedSelector = found.matchedSelector;
+
   activeTargetEl = matchedEl;
   matchedEl.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
 
   const shadow = getOrCreateShadowRoot();
   const colors = getVariantColors(target.variant);
+  const hasCounter =
+    typeof target.matchNumber === 'number' &&
+    typeof target.matchTotal === 'number' &&
+    target.matchTotal > 0;
+  const showNav = hasCounter && (target.matchTotal ?? 0) > 1;
+  const trimmedDetail = (target.detail ?? '').trim();
+  const hasDetail =
+    trimmedDetail.length > 0 && trimmedDetail.toLowerCase() !== target.message.trim().toLowerCase();
 
   shadow.innerHTML = `
     <style>
@@ -143,77 +197,180 @@ export function highlightElement(target: HighlightTarget): {
       }
       .pp-badge {
         position: fixed;
-        max-width: 320px;
+        width: max-content;
+        max-width: 340px;
         background: ${colors.badgeBg};
         color: #FFFFFF;
         font-family: Inter, system-ui, -apple-system, sans-serif;
         font-size: 12px;
         font-weight: 600;
         line-height: 1.35;
-        padding: 8px 12px;
+        padding: 8px 11px;
         border-radius: 10px;
-        box-shadow: 0 10px 25px rgba(30, 27, 75, 0.25);
+        box-shadow: 0 10px 25px rgba(30, 27, 75, 0.28);
         pointer-events: auto;
         display: flex;
+        flex-direction: column;
+        gap: 4px;
+        box-sizing: border-box;
+      }
+      .pp-header {
+        display: flex;
         align-items: center;
+        justify-content: space-between;
         gap: 8px;
       }
+      .pp-header-main {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+        flex: 1;
+      }
+      .pp-pill {
+        background: rgba(255, 255, 255, 0.22);
+        color: #FFFFFF;
+        border-radius: 999px;
+        padding: 2px 7px;
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.02em;
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+      .pp-controls {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        flex-shrink: 0;
+      }
+      .pp-nav-btn,
       .pp-close {
         background: rgba(255, 255, 255, 0.2);
         border: none;
         color: #FFFFFF;
         border-radius: 6px;
-        width: 20px;
         height: 20px;
         cursor: pointer;
         font-size: 12px;
         font-weight: 700;
         line-height: 1;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
         flex-shrink: 0;
+        padding: 0 6px;
       }
+      .pp-close {
+        width: 20px;
+        padding: 0;
+      }
+      .pp-nav-btn:hover,
       .pp-close:hover {
         background: rgba(255, 255, 255, 0.35);
+      }
+      .pp-msg {
+        word-break: break-word;
+      }
+      .pp-detail {
+        font-size: 11px;
+        font-weight: 400;
+        color: rgba(255, 255, 255, 0.9);
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+        word-break: break-word;
       }
     </style>
     <div class="pp-ring" id="pp-ring"></div>
     <div class="pp-badge" id="pp-badge">
-      <span id="pp-msg"></span>
-      <button class="pp-close" id="pp-close" title="Dismiss highlight">×</button>
+      <div class="pp-header">
+        <div class="pp-header-main">
+          ${hasCounter ? '<span class="pp-pill" id="pp-pill"></span>' : ''}
+          <span class="pp-msg" id="pp-msg"></span>
+        </div>
+        <div class="pp-controls">
+          ${showNav ? '<button class="pp-nav-btn" id="pp-prev" title="Previous match" aria-label="Previous match">&#8249;</button><button class="pp-nav-btn" id="pp-next" title="Next match" aria-label="Next match">&#8250;</button>' : ''}
+          <button class="pp-close" id="pp-close" title="Dismiss highlight" aria-label="Dismiss highlight">&times;</button>
+        </div>
+      </div>
+      ${hasDetail ? '<div class="pp-detail" id="pp-detail"></div>' : ''}
     </div>
   `;
 
   const ringEl = shadow.getElementById('pp-ring') as HTMLDivElement | null;
   const badgeEl = shadow.getElementById('pp-badge') as HTMLDivElement | null;
+  const pillEl = shadow.getElementById('pp-pill') as HTMLSpanElement | null;
   const msgEl = shadow.getElementById('pp-msg') as HTMLSpanElement | null;
+  const detailEl = shadow.getElementById('pp-detail') as HTMLDivElement | null;
+  const prevBtn = shadow.getElementById('pp-prev') as HTMLButtonElement | null;
+  const nextBtn = shadow.getElementById('pp-next') as HTMLButtonElement | null;
   const closeBtn = shadow.getElementById('pp-close') as HTMLButtonElement | null;
 
+  if (pillEl && hasCounter) {
+    pillEl.textContent = `${target.matchNumber} of ${target.matchTotal}`;
+  }
   if (msgEl) {
     msgEl.textContent = target.message;
   }
+  if (detailEl && hasDetail) {
+    detailEl.textContent = trimmedDetail;
+  }
 
-  closeBtn?.addEventListener('click', () => clearHighlights());
+  prevBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    notifySpotlightStep('prev');
+  });
+  nextBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    notifySpotlightStep('next');
+  });
+  closeBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    clearHighlights();
+    notifySpotlightStep('close');
+  });
 
   const updatePosition = () => {
     if (!activeTargetEl || !ringEl || !badgeEl) return;
     const rect = activeTargetEl.getBoundingClientRect();
     const pad = 6;
-    ringEl.style.top = `${Math.max(2, rect.top - pad)}px`;
-    ringEl.style.left = `${Math.max(2, rect.left - pad)}px`;
+    ringEl.style.top = `${rect.top - pad}px`;
+    ringEl.style.left = `${rect.left - pad}px`;
     ringEl.style.width = `${rect.width + pad * 2}px`;
     ringEl.style.height = `${rect.height + pad * 2}px`;
 
-    const badgeTop = rect.top > 56 ? rect.top - 48 : rect.bottom + 12;
-    badgeEl.style.top = `${Math.max(8, Math.min(window.innerHeight - 52, badgeTop))}px`;
-    badgeEl.style.left = `${Math.max(8, Math.min(window.innerWidth - 336, rect.left))}px`;
+    const badgeHeight = badgeEl.offsetHeight || 44;
+    const badgeWidth = Math.min(340, badgeEl.offsetWidth || 280);
+    const maxTop = Math.max(8, window.innerHeight - badgeHeight - 8);
+    const preferredAbove = rect.top - badgeHeight - 10;
+    const preferredBelow = rect.bottom + 10;
+    let badgeTop: number;
+    if (preferredAbove >= 8) {
+      badgeTop = preferredAbove;
+    } else if (preferredBelow <= maxTop) {
+      badgeTop = preferredBelow;
+    } else {
+      badgeTop = Math.max(8, Math.min(maxTop, rect.top + 8));
+    }
+
+    const maxLeft = Math.max(8, window.innerWidth - badgeWidth - 8);
+    const badgeLeft = Math.max(8, Math.min(maxLeft, rect.left));
+
+    badgeEl.style.top = `${badgeTop}px`;
+    badgeEl.style.left = `${badgeLeft}px`;
   };
 
   repositionHandler = updatePosition;
   window.addEventListener('scroll', updatePosition, true);
   window.addEventListener('resize', updatePosition);
 
-  // Position immediately and once more after smooth scroll settles
+  // Position immediately and again as smooth scroll settles
   updatePosition();
-  window.setTimeout(updatePosition, 350);
+  repositionTimers.push(window.setTimeout(updatePosition, 150));
+  repositionTimers.push(window.setTimeout(updatePosition, 450));
+  repositionTimers.push(window.setTimeout(updatePosition, 850));
 
   return { ok: true, matchedSelector };
 }

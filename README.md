@@ -1,4 +1,4 @@
-# Surfie —Chrome MV3 Co-Pilot
+# Surfie — Zero-Trust Chrome MV3 Co-Pilot
 
 > Built by **Team PandaPilot** (SSN College of Engineering • Team ID: `e17b46ca`) for **wHACKiest 2026 — Track 2: Beyond the Browser**.
 
@@ -57,12 +57,11 @@ python scripts/brownie/install_hooks.py
 ## Recent Progress (Live Commit Changelog)
 
 ### New Features (`whack`)
+- `1947d1e` add smart page navigation and crawl service for automated discovery
 - `2cb378d` add conventional commit prefix mapping to readme generator
-- `973d9ab` add stored user name, multilingual routing, and ElevenLabs status/TTS tester
 
 ### AI & ML (`brainwave`)
 - `0c5e9f3` bump default gemini model version to 3.8 flash
-- `854984b` improve AI handling in classify commit script and generate readme sc
 
 ### Bug Fixes (`unbreak`)
 - `049404a` use free-tier premade ElevenLabs voice and auto-resolve on 402
@@ -70,7 +69,6 @@ python scripts/brownie/install_hooks.py
 ### Testing & Validation (`checkpoint`)
 - `1069405` add checks for test surfie math
 - `70b3c6e` add test case for zero setup fee calculations
-- `a944b0c` add checks for demo test works well browney challenge
 
 ### Documentation (`scribble`)
 - `932eb7f` update brownie note documentation

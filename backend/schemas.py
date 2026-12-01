@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 from typing import Literal
+<<<<<<< HEAD
 from pydantic import BaseModel, ConfigDict, Field
+=======
+from pydantic import BaseModel, Field, field_validator
+>>>>>>> origin/dev/integration
 
 CompareCategory = Literal["product", "service", "travel", "general"]
 BillingCycle = Literal["one_time", "monthly", "quarterly", "annual"]
@@ -223,35 +227,66 @@ class FormClassifyResponse(BaseModel):
 
 
 class PageSectionInput(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    id: str = Field(..., min_length=1, max_length=60)
-    tag: str = Field(default="div", max_length=40)
-    role: str | None = Field(default=None, max_length=40)
-    label: str = Field(default="", max_length=160)
-    snippet: str = Field(default="", max_length=240)
-    selector: str = Field(..., min_length=1, max_length=240)
-    isInViewport: bool = False
+    selector: str = Field(..., min_length=1, max_length=500)
+    tag: str = Field(default="p", max_length=24)
+    text: str = Field(..., min_length=1, max_length=400)
+    href: str = Field(default="", max_length=2000)
+    interactive: bool = False
 
 
-class ExploreNavigateRequest(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    query: str = Field(..., min_length=1, max_length=300)
-    url: str = Field(default="", max_length=1000)
-    pageTitle: str = Field(default="", max_length=200)
-    sections: list[PageSectionInput] = Field(..., min_length=1, max_length=80)
-
-
-class ExploreNavigateMatch(BaseModel):
-    selector: str = Field(..., min_length=1, max_length=240)
-    label: str = Field(default="", max_length=140)
-    reason: str = Field(default="", max_length=200)
-    confidence: float = Field(default=0.7, ge=0.0, le=1.0)
+class PageLinkInput(BaseModel):
+    selector: str = Field(default="", max_length=500)
+    text: str = Field(default="", max_length=240)
+    href: str = Field(..., min_length=1, max_length=2000)
+    area: str = Field(default="main", max_length=24)
+    visible: bool = True
 
 
-class ExploreNavigateResponse(BaseModel):
-    matches: list[ExploreNavigateMatch]
+class NavigateRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=400)
+    language: FormLanguageCode = "EN"
+    url: str = Field(default="", max_length=2000)
+    title: str = Field(default="", max_length=300)
+    sections: list[PageSectionInput] = Field(default_factory=list, max_length=200)
+    links: list[PageLinkInput] = Field(default_factory=list, max_length=150)
+    allow_crawl: bool = True
+    visited_urls: list[str] = Field(default_factory=list, max_length=20)
+
+    @field_validator("language", mode="before")
+    @classmethod
+    def _normalize_language(cls, v: object) -> str:
+        if isinstance(v, str):
+            upper = v.strip().upper()
+            if upper in {"EN", "HI", "TA", "KN", "TE"}:
+                return upper
+        return "EN"
+
+
+class NavigateMatch(BaseModel):
+    selector: str
+    snippet: str
+    reason: str
+    kind: Literal["content", "link", "action"] = "content"
+    href: str | None = None
+
+
+class LinkedPageResult(BaseModel):
+    url: str
+    title: str
+    snippet: str
+    reason: str
+    target_quote: str = ""
+    source_selector: str = ""
+    needs_browser_visit: bool = False
+    hop_path: list[str] = Field(default_factory=list)
+
+
+class NavigateResponse(BaseModel):
+    summary: str
+    matches: list[NavigateMatch] = Field(default_factory=list)
+    linked_results: list[LinkedPageResult] = Field(default_factory=list)
+    pages_checked: int = 1
+    execution_layer: str = "LAYER_C_DOM"
     powered_by: str = "FastAPI + Gemini Flash"
 
 

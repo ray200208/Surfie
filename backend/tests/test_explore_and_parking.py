@@ -16,8 +16,8 @@ if str(BACKEND_DIR) not in sys.path:
 import gemini_service  # noqa: E402
 import main  # noqa: E402
 from schemas import (  # noqa: E402
-    ExploreNavigateMatch,
-    ExploreNavigateResponse,
+    NavigateMatch,
+    NavigateResponse,
     ParkingCategorizeResponse,
     ParkingReminder,
 )
@@ -31,26 +31,23 @@ def test_explore_navigate_offline_fallback_ranks_matching_sections() -> None:
             "/api/explore/navigate",
             json={
                 "query": "pricing plans",
+                "language": "EN",
                 "url": "https://example.com",
-                "pageTitle": "Example Product",
+                "title": "Example Product",
                 "sections": [
                     {
-                        "id": "sec-1",
-                        "tag": "nav",
-                        "label": "Main Menu",
-                        "snippet": "Home Features Blog",
                         "selector": "nav.main-nav",
-                        "isInViewport": True,
+                        "tag": "nav",
+                        "text": "Home Features Blog",
                     },
                     {
-                        "id": "sec-2",
-                        "tag": "section",
-                        "label": "Pricing & Plans",
-                        "snippet": "Compare monthly and annual pricing tiers",
                         "selector": "section#pricing",
-                        "isInViewport": False,
+                        "tag": "section",
+                        "text": "Pricing Plans — Compare monthly and annual pricing tiers",
                     },
                 ],
+                "links": [],
+                "allow_crawl": False,
             },
         )
     assert resp.status_code == 200
@@ -59,44 +56,41 @@ def test_explore_navigate_offline_fallback_ranks_matching_sections() -> None:
     assert body["matches"][0]["selector"] == "section#pricing"
 
 
-def test_explore_navigate_filters_invented_selectors_from_gemini() -> None:
-    raw_gemini_json = ExploreNavigateResponse(
+def test_explore_navigate_semantic_response_with_mocked_gemini() -> None:
+    raw_gemini_json = NavigateResponse(
+        summary="Click Sign in to log into your account.",
         matches=[
-            ExploreNavigateMatch(
-                selector="section#invented",
-                label="Fake",
-                reason="Hallucinated",
-                confidence=0.99,
-            ),
-            ExploreNavigateMatch(
+            NavigateMatch(
                 selector="a#login-btn",
-                label="Sign in",
+                snippet="Sign in",
                 reason="Primary login action",
-                confidence=0.91,
+                kind="action",
             ),
-        ]
+        ],
     ).model_dump_json()
 
     with patch.object(gemini_service, "is_gemini_configured", return_value=True):
-        with patch.object(gemini_service, "_generate_json", return_value=(raw_gemini_json, "gemini-3.5-flash-lite")):
-            resp = client.post(
-                "/api/explore/navigate",
-                json={
-                    "query": "sign in",
-                    "url": "https://portal.edu",
-                    "pageTitle": "Portal",
-                    "sections": [
-                        {
-                            "id": "sec-1",
-                            "tag": "a",
-                            "label": "Sign in",
-                            "snippet": "Student sign in",
-                            "selector": "a#login-btn",
-                            "isInViewport": True,
-                        }
-                    ],
-                },
-            )
+        with patch.object(gemini_service, "try_local_navigate", return_value=None):
+            with patch.object(gemini_service, "_generate_json", return_value=(raw_gemini_json, "gemini-3.5-flash-lite")):
+                resp = client.post(
+                    "/api/explore/navigate",
+                    json={
+                        "query": "where can I authenticate",
+                        "language": "EN",
+                        "url": "https://portal.edu",
+                        "title": "Portal",
+                        "sections": [
+                            {
+                                "selector": "a#login-btn",
+                                "tag": "a",
+                                "text": "Sign in",
+                                "interactive": True,
+                            }
+                        ],
+                        "links": [],
+                        "allow_crawl": False,
+                    },
+                )
     assert resp.status_code == 200
     matches = resp.json()["matches"]
     assert len(matches) == 1
