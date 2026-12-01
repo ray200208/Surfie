@@ -4,14 +4,21 @@ import type {
   CompareCategory,
   ComparePriority,
   CompareSessionState,
+  FieldSource,
   RawTabExtraction,
   RecommendedDecision,
   ScoreBreakdown,
   SiteCandidate,
+  SourcedField,
   WhiteboardOption,
 } from './compareTypes';
 import { buildLocalClarifyPlan } from './sitePlanner';
-import { buildLocalOptionsFromExtractions } from './trueCostEngine';
+import {
+  buildLocalOptionsFromExtractions,
+  computeRecommendedDecision,
+  normalizePriority,
+  recalculateOptionCost,
+} from './trueCostEngine';
 
 export const COMPARE_SESSION_STORAGE_KEY = 'pandapilot_compare_session_v1';
 export const COMPARE_HISTORY_STORAGE_KEY = 'pandapilot_compare_history_v1';
@@ -48,18 +55,27 @@ export async function saveCompareSession(session: CompareSessionState): Promise<
   }
 }
 
+function normalizeLoadedSession(session: CompareSessionState): CompareSessionState {
+  if (!session) return session;
+  return {
+    ...session,
+    priority: normalizePriority(session.priority as string | undefined),
+  };
+}
+
 export async function loadCompareSession(): Promise<CompareSessionState | null> {
   if (typeof chrome !== 'undefined' && chrome.storage?.local) {
     return new Promise((resolve) => {
       chrome.storage.local.get([COMPARE_SESSION_STORAGE_KEY], (res) => {
-        resolve((res[COMPARE_SESSION_STORAGE_KEY] as CompareSessionState | undefined) ?? null);
+        const saved = (res[COMPARE_SESSION_STORAGE_KEY] as CompareSessionState | undefined) ?? null;
+        resolve(saved ? normalizeLoadedSession(saved) : null);
       });
     });
   }
   const raw = localStorage.getItem(COMPARE_SESSION_STORAGE_KEY);
   if (!raw) return null;
   try {
-    return JSON.parse(raw) as CompareSessionState;
+    return normalizeLoadedSession(JSON.parse(raw) as CompareSessionState);
   } catch {
     return null;
   }
@@ -70,7 +86,7 @@ export async function loadCompareHistory(): Promise<CompareSessionState[]> {
     return new Promise((resolve) => {
       chrome.storage.local.get([COMPARE_HISTORY_STORAGE_KEY], (res) => {
         const list = res[COMPARE_HISTORY_STORAGE_KEY];
-        resolve(Array.isArray(list) ? (list as CompareSessionState[]) : []);
+        resolve(Array.isArray(list) ? (list as CompareSessionState[]).map(normalizeLoadedSession) : []);
       });
     });
   }
@@ -78,7 +94,7 @@ export async function loadCompareHistory(): Promise<CompareSessionState[]> {
   if (!raw) return [];
   try {
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as CompareSessionState[]) : [];
+    return Array.isArray(parsed) ? (parsed as CompareSessionState[]).map(normalizeLoadedSession) : [];
   } catch {
     return [];
   }
@@ -262,6 +278,88 @@ export interface AnalyzeResult {
   fallbackReason?: string;
 }
 
+function findNumberSnippetInText(amount: number, text: string): string | null {
+  if (!text || !Number.isFinite(amount) || amount <= 0) return null;
+  const numRegex = /(?:₹|Rs\.?|INR|\$|USD|€|£)?\s*([\d,]+(?:\.\d{1,2})?)/gi;
+  for (const match of text.matchAll(numRegex)) {
+    const parsed = Number(match[1].replace(/,/g, ''));
+    if (Number.isFinite(parsed) && Math.abs(parsed - amount) <= 1) {
+      const idx = match.index ?? 0;
+      const start = Math.max(0, idx - 22);
+      const end = Math.min(text.length, idx + match[0].length + 28);
+      return text.slice(start, end).replace(/\s+/g, ' ').trim().slice(0, 120);
+    }
+  }
+  return null;
+}
+
+function verifyAiNumber(
+  amount: number | null | undefined,
+  ext: RawTabExtraction | undefined,
+  existingSource: FieldSource | undefined,
+  resolvedUrl: string
+): FieldSource | undefined {
+  if (amount === null || amount === undefined || !Number.isFinite(amount) || amount <= 0) {
+    return existingSource;
+  }
+
+  if (existingSource) {
+    const existingDigits = existingSource.snippet.match(/([\d,]+(?:\.\d{1,2})?)/);
+    if (existingDigits) {
+      const existingNum = Number(existingDigits[1].replace(/,/g, ''));
+      if (Number.isFinite(existingNum) && Math.abs(existingNum - amount) <= 1) {
+        return { ...existingSource, url: resolvedUrl || existingSource.url };
+      }
+    }
+  }
+
+  if (!ext) {
+    return {
+      url: resolvedUrl,
+      selector: '',
+      snippet: `${amount} (unverified AI estimate)`,
+      method: 'ai-unverified',
+    };
+  }
+
+  const combinedText = `${ext.visibleText || ''} ${ext.jsonLdSummary || ''}`;
+  const snippet = findNumberSnippetInText(amount, combinedText);
+  if (snippet) {
+    return {
+      url: resolvedUrl,
+      selector: existingSource?.selector || '',
+      snippet,
+      method: 'ai-verified',
+    };
+  }
+
+  if (ext.numericPrices.some((p) => Math.abs(p - amount) <= 1)) {
+    return {
+      url: resolvedUrl,
+      selector: ext.priceSelector || '',
+      snippet: `${ext.currency === 'USD' ? '$' : '₹'}${amount}`,
+      method: 'ai-verified',
+    };
+  }
+
+  return {
+    url: resolvedUrl,
+    selector: '',
+    snippet: `${amount} (not found on page)`,
+    method: 'ai-unverified',
+  };
+}
+
+function resolveVerifiedUrl(aiUrl: string, ext: RawTabExtraction | undefined): string {
+  if (!ext) return aiUrl;
+  const candidate = (aiUrl || '').trim();
+  const listingUrls = (ext.listings || []).map((l) => l.url).filter(Boolean);
+  if (candidate && (candidate === ext.productUrl || candidate === ext.url || listingUrls.includes(candidate))) {
+    return candidate;
+  }
+  return ext.productUrl || ext.url || candidate;
+}
+
 export async function requestAnalyze(
   prompt: string,
   category: CompareCategory,
@@ -356,18 +454,78 @@ export async function requestAnalyze(
       };
     };
 
-    return {
-      normalizedGoal: raw.normalized_goal,
-      poweredBy: raw.powered_by,
-      executionLayer: raw.execution_layer || 'LAYER_C_DOM',
-      priorityUsed: raw.priority_used || 'balanced',
-      criteriaKeys: raw.criteria_keys || [],
-      options: raw.options.map((o) => ({
+    const mappedOptions: WhiteboardOption[] = raw.options.map((o, idx) => {
+      const ext =
+        extractions.find((e) => o.tab_id !== null && e.tabId === o.tab_id) ||
+        extractions.find((e) => e.url === o.url) ||
+        extractions[idx];
+      const resolvedUrl = resolveVerifiedUrl(o.url, ext);
+      const extSources = ext?.sources || {};
+      const sources: Partial<Record<SourcedField, FieldSource>> = { ...extSources };
+
+      const basePriceSrc = verifyAiNumber(o.base_price, ext, extSources.basePrice, resolvedUrl);
+      if (basePriceSrc) sources.basePrice = basePriceSrc;
+
+      const setupSrc = verifyAiNumber(o.setup_fee, ext, extSources.setupFee, resolvedUrl);
+      if (setupSrc) sources.setupFee = setupSrc;
+
+      const shipSrc = verifyAiNumber(
+        o.late_or_shipping_fee,
+        ext,
+        extSources.shippingFee,
+        resolvedUrl
+      );
+      if (shipSrc) sources.shippingFee = shipSrc;
+
+      const addonSrc = verifyAiNumber(o.addon_cost, ext, extSources.addon, resolvedUrl);
+      if (addonSrc) sources.addon = addonSrc;
+
+      const taxSrc = verifyAiNumber(o.tax_percent, ext, extSources.tax, resolvedUrl);
+      if (taxSrc) sources.tax = taxSrc;
+
+      if (!sources.rating && o.rating && ext) {
+        const ratingSnippet = findNumberSnippetInText(parseFloat(o.rating), `${ext.visibleText} ${ext.jsonLdSummary}`);
+        if (ratingSnippet) {
+          sources.rating = { url: resolvedUrl, selector: '', snippet: ratingSnippet, method: 'ai-verified' };
+        }
+      }
+
+      if (!sources.policy && o.contract_or_policy && ext) {
+        const snippetProbe = o.contract_or_policy.slice(0, 28).toLowerCase();
+        if ((ext.visibleText || '').toLowerCase().includes(snippetProbe)) {
+          sources.policy = {
+            url: resolvedUrl,
+            selector: '',
+            snippet: o.contract_or_policy.slice(0, 120),
+            method: 'ai-verified',
+          };
+        }
+      }
+
+      for (const [k, v] of Object.entries(o.specs || {})) {
+        if (!v) continue;
+        const specKey = `spec:${k}` as SourcedField;
+        if (!sources[specKey] && ext) {
+          const valLower = v.toLowerCase();
+          if ((ext.visibleText || '').toLowerCase().includes(valLower.slice(0, 18))) {
+            sources[specKey] = {
+              url: resolvedUrl,
+              selector: '',
+              snippet: `${k}: ${v}`.slice(0, 120),
+              method: 'ai-verified',
+            };
+          }
+        }
+      }
+
+      const rawOpt: WhiteboardOption = {
         id: o.id,
         tabId: o.tab_id,
         name: o.name,
         domain: o.domain,
-        url: o.url,
+        url: resolvedUrl,
+        productUrl: ext?.productUrl || resolvedUrl,
+        scanStatus: ext?.scanStatus,
         category: o.category,
         currency: o.currency,
         basePrice: o.base_price,
@@ -391,6 +549,7 @@ export async function requestAnalyze(
         cons: o.cons,
         darkPatterns: o.dark_patterns,
         sourceSelector: o.source_selector,
+        sources,
         badge: o.badge,
         scores: o.scores,
         verdictNote: o.verdict_note,
@@ -398,15 +557,21 @@ export async function requestAnalyze(
         specScore: o.scores?.specs,
         fitScore: o.scores?.fit,
         policyScore: o.scores?.trust,
-      })),
-      recommendation: {
-        winnerId: raw.recommendation.winner_id,
-        runnerUpId: raw.recommendation.runner_up_id,
-        winnerName: raw.recommendation.winner_name,
-        headline: raw.recommendation.headline,
-        rationale: raw.recommendation.rationale,
-        savingsSummary: raw.recommendation.savings_summary,
-      },
+      };
+      return recalculateOptionCost(rawOpt, rawOpt.addonEnabled);
+    });
+
+    const priority = normalizePriority(raw.priority_used as string | undefined);
+    const ranked = computeRecommendedDecision(mappedOptions, answers, priority);
+
+    return {
+      normalizedGoal: raw.normalized_goal,
+      poweredBy: raw.powered_by,
+      executionLayer: raw.execution_layer || 'LAYER_C_DOM',
+      priorityUsed: ranked.priorityUsed,
+      criteriaKeys: raw.criteria_keys || [],
+      options: ranked.options,
+      recommendation: ranked.recommendation,
     };
   } catch (err) {
     const fallbackReason =
