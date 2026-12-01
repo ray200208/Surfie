@@ -992,19 +992,47 @@ async function replayStep(
       const clickTarget =
         el instanceof HTMLAnchorElement || el instanceof HTMLButtonElement
           ? el
-          : (el.closest('a[href], button') as HTMLElement | null) ?? el;
-      clickTarget.scrollIntoView({ behavior: 'auto', block: 'center' });
+          : (el.closest('[role="menuitem"], a[href], button') as HTMLElement | null) ?? el;
+      const preRect = clickTarget.getBoundingClientRect();
+      const inViewport =
+        preRect.width > 0 &&
+        preRect.height > 0 &&
+        preRect.top >= 0 &&
+        preRect.bottom <= window.innerHeight &&
+        preRect.left >= 0 &&
+        preRect.right <= window.innerWidth;
+      if (!inViewport) {
+        clickTarget.scrollIntoView({ behavior: 'auto', block: 'center' });
+      }
+      const r = clickTarget.getBoundingClientRect();
+      const isIframe = window !== window.top;
+      const needsTrustedClick =
+        isIframe || /classroom\.google\.com|docs\.google\.com\/picker/i.test(window.location.href);
+
+      if (needsTrustedClick && r.width > 0 && r.height > 0) {
+        return {
+          ok: true,
+          status: 'executed',
+          matchedText,
+          clickPoint: {
+            x: Math.round(r.left + r.width / 2),
+            y: Math.round(r.top + r.height / 2),
+            frameUrl: isIframe ? window.location.href : undefined,
+          },
+        };
+      }
+
       // Respond first: the click may navigate away and kill this page's message channel.
       window.setTimeout(() => {
-        const r = clickTarget.getBoundingClientRect();
+        const rect = clickTarget.getBoundingClientRect();
         const opts = {
           bubbles: true,
           cancelable: true,
           view: window,
           button: 0,
           buttons: 1,
-          clientX: r.left + r.width / 2,
-          clientY: r.top + r.height / 2,
+          clientX: rect.left + rect.width / 2,
+          clientY: rect.top + rect.height / 2,
         };
         clickTarget.focus?.();
         clickTarget.dispatchEvent(new PointerEvent('pointerdown', opts));
@@ -1277,201 +1305,30 @@ async function restorePageSnapshot(snapshot: PageSnapshot): Promise<{ ok: boolea
   return { ok: true };
 }
 
-interface WeatherInput {
-  tempNext3h: number;
-  todayMin: number;
-  todayMax: number;
-  popNext3h: number;
-  cloudCoverNext3h: number;
-}
-
-function compute3HourRating(w: WeatherInput): number {
-  const range = Math.max(2, w.todayMax - w.todayMin);
-  const baseline = w.todayMin + 0.6 * range;
-  const tOpt = Math.min(27, Math.max(18, baseline));
-  const sigma = Math.max(4.0, range / 2);
-
-  const sTemp = 100 * Math.exp(-Math.pow(w.tempNext3h - tOpt, 2) / (2 * sigma * sigma));
-  const sCloud = w.tempNext3h >= tOpt
-    ? 60 + 0.4 * w.cloudCoverNext3h
-    : 100 - 0.4 * w.cloudCoverNext3h;
-
-  const popClamped = Math.min(100, Math.max(0, w.popNext3h));
-  const pPop = 100 * Math.pow(popClamped / 100, 1.6);
-
-  const score = (0.7 * sTemp + 0.3 * sCloud) - pPop;
-  return Math.round(Math.max(0, Math.min(100, score)));
-}
-
-function estimateCloudCover(cond: string): number {
-  const c = cond.toLowerCase();
-  if (/clear|sunny/.test(c)) return 10;
-  if (/mostly sunny|mostly clear|fair/.test(c)) return 25;
-  if (/partly/.test(c)) return 50;
-  if (/mostly cloudy|broken/.test(c)) return 75;
-  if (/overcast|cloudy|fog|mist|haze/.test(c)) return 88;
-  if (/rain|shower|storm|drizzle|thunder/.test(c)) return 95;
-  return 45;
-}
-
-async function scrapeBriefing(source: 'calendar' | 'weather' | 'classroom'): Promise<{ items: string[] }> {
-  const clean = (s?: string | null) => (s ?? '').replace(/\s+/g, ' ').trim();
-
-  if (source === 'weather') {
-    const tempEl = Array.from(document.querySelectorAll('#wob_tm')).find((el) => isRenderedElement(el)) ?? document.querySelector('#wob_tm');
-    const curTemp = parseFloat(clean(tempEl?.textContent));
-    const cond = clean(document.querySelector('#wob_dc')?.textContent);
-
-    // Filter by isRenderedElement so hidden Fahrenheit (.wob_t with display:none) is never mixed with Celsius!
-    const dayTemps = Array.from(document.querySelectorAll('.wob_df:first-child .wob_t'))
-      .filter((el) => isRenderedElement(el))
-      .map((el) => parseFloat(clean(el.textContent)))
-      .filter((n) => !Number.isNaN(n) && n > -40 && n < 60);
-    const todayMax = dayTemps.length ? Math.max(...dayTemps) : (Number.isNaN(curTemp) ? 32 : curTemp + 4);
-    const todayMin = dayTemps.length >= 2 ? Math.min(...dayTemps) : (Number.isNaN(curTemp) ? 24 : curTemp - 4);
-    const tempVal = Number.isNaN(curTemp) ? Math.round((todayMin + todayMax) / 2) : curTemp;
-    const avgTemp = Math.round(((todayMin + todayMax) / 2) * 10) / 10;
-
-    // Switch Google Weather chart to Precipitation mode and read next-3h chance of rain %
-    const rainTab =
-      (document.querySelector('#wob_rain') as HTMLElement | null) ??
-      (Array.from(document.querySelectorAll('button, [role="tab"], [role="button"]')).find(
-        (el) => /^precipitation$/i.test(clean(el.textContent))
-      ) as HTMLElement | undefined) ??
-      null;
-    if (rainTab) {
-      rainTab.click();
-      await new Promise<void>((r) => window.setTimeout(r, 450));
-    }
-
-    const precipNodes = Array.from(document.querySelectorAll('#wob_pg [aria-label*="%"], #wob_pg text, #wob_pg span'))
-      .map((el) => clean(el.getAttribute('aria-label') || el.textContent))
-      .map((t) => {
-        const m = t.match(/(\d{1,3})\s*%/);
-        return m ? parseInt(m[1], 10) : NaN;
-      })
-      .filter((n) => !Number.isNaN(n) && n >= 0 && n <= 100);
-
-    const fallbackPop = parseFloat(clean(document.querySelector('#wob_pp')?.textContent).replace(/[^0-9.]/g, '')) || 0;
-    const popNext3h = precipNodes.length ? Math.max(...precipNodes.slice(0, 2)) : fallbackPop;
-
-    const cloudCover = estimateCloudCover(cond);
-    const rating100 = compute3HourRating({
-      tempNext3h: tempVal,
-      todayMin,
-      todayMax,
-      popNext3h,
-      cloudCoverNext3h: cloudCover,
-    });
-    const rating10 = (rating100 / 10).toFixed(1);
-
-    if (!Number.isNaN(curTemp) || cond) {
-      return {
-        items: [
-          `Current Temp: ${tempVal}°C${cond ? ` (${cond})` : ''}`,
-          `Today's Avg: ${avgTemp}°C (${todayMin}–${todayMax}°C)`,
-          `Chance of Rain (next 3h): ${popNext3h}%`,
-          `Next 3h Rating: ${rating10} / 10`,
-        ],
-      };
-    }
-    return { items: [] };
-  }
-
-  if (source === 'calendar') {
-    const rawChips = Array.from(
-      document.querySelectorAll('[data-eventchip], [data-eventid][role="button"]')
-    )
-      .filter((el) => isRenderedElement(el))
-      .map((el) => clean(el.getAttribute('aria-label') || el.textContent))
-      .filter(
-        (t) =>
-          t.length >= 3 &&
-          t.length <= 220 &&
-          !/google account|google membership|google apps|create|menu|search|today|settings|support/i.test(t)
-      );
-
-    const formatted = rawChips
-      .map((raw) => {
-        // e.g. "7:58pm to 7:59pm, Assignment: PandaPilot Assignment , Calendar: PandaPilot, No location, 1 December 2026..."
-        const parts = raw.split(',').map((p) => p.trim()).filter(Boolean);
-        // Skip untitled / empty time-block slots (e.g. "9am1 December 2026 at 9am to 2 December 2026 at 4pm")
-        if (parts.length < 2 || /\bat\s+\d{1,2}(?::\d{2})?\s*[ap]m\s+to\b/i.test(raw)) return '';
-        const timeRange = parts[0] ?? '';
-        const timeMatch = timeRange.match(/(\d{1,2}(?::\d{2})?\s*[ap]m)\s*(?:to|–|-)\s*(\d{1,2}(?::\d{2})?\s*[ap]m)/i);
-        const singleTime = timeRange.match(/(\d{1,2}(?::\d{2})?\s*[ap]m)/i);
-        const startTime = timeMatch?.[1] ?? singleTime?.[1] ?? '';
-        const endTime = timeMatch?.[2] ?? startTime;
-
-        const rawTitle = (parts[1] ?? '')
-          .replace(/Calendar:.*$/i, '')
-          .replace(/\s+/g, ' ')
-          .trim();
-        const isDeadline = /^assignment:|deadline|due|submit/i.test(rawTitle);
-        const cleanTitle = rawTitle.replace(/^assignment:\s*/i, '').trim();
-        if (!cleanTitle || /^\d{1,2}(?::\d{2})?\s*[ap]m/i.test(cleanTitle)) return '';
-
-        if (isDeadline && endTime) return `${cleanTitle} — Last by ${endTime}`;
-        if (startTime) return `${cleanTitle} — Starts at ${startTime}`;
-        return cleanTitle;
-      })
-      .filter(Boolean);
-
-    return { items: Array.from(new Set(formatted)).slice(0, 8) };
-  }
-
-  // classroom
-  const rawLinks = Array.from(
-    document.querySelectorAll('a[href*="/c/"][href*="/a/"], li[role="listitem"] a')
-  ).filter((el) => isRenderedElement(el));
-
-  const dueRe = /(Today|Tomorrow|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|[A-Z][a-z]{2}\s+\d{1,2}),?\s*(\d{1,2}:\d{2}(?:\s*[AP]M)?)/i;
-  const formattedDeadlines = rawLinks
-    .map((el) => {
-      // innerText preserves newlines between Assignment Name, Class Name, and Due Time
-      const lines = ((el as HTMLElement).innerText || el.textContent || '')
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter((l) => l && !/^(assignment|assigned|missing|done|to-do|all classes|no due date|this week|next week|later)$/i.test(l));
-      if (!lines.length) return '';
-
-      const joined = lines.join(' ');
-      const m = joined.match(dueRe);
-      const dueStr = m ? `${m[1]}, ${m[2]}` : '';
-
-      const nonDue = lines.filter((l) => !dueRe.test(l) && !/^(Today|Tomorrow|\d{1,2}:\d{2})$/i.test(l));
-      const assignName = nonDue[0] ?? '';
-      const className = nonDue[1] ?? '';
-
-      if (!assignName) return '';
-      if (className && dueStr) return `${className} - ${assignName} - Last by ${dueStr}`;
-      if (dueStr) return `${assignName} - Last by ${dueStr}`;
-      return className ? `${className} - ${assignName}` : assignName;
-    })
-    .filter(Boolean);
-
-  return { items: Array.from(new Set(formattedDeadlines)).slice(0, 8) };
-}
-
 chrome.runtime.onMessage.addListener((message: PandaMessage, _sender, sendResponse) => {
   if (!message || typeof message !== 'object') return false;
+  const isTopFrame = window === window.top;
 
   switch (message.type) {
     case 'PING_PAGE': {
+      if (!isTopFrame) return false;
       sendResponse(buildPageContext());
       return false;
     }
     case 'HIGHLIGHT_ELEMENT': {
+      if (!isTopFrame) return false;
       const res = highlightElement(message.payload);
       sendResponse(res);
       return false;
     }
     case 'CLEAR_HIGHLIGHTS': {
+      if (!isTopFrame) return false;
       clearHighlights();
       sendResponse({ ok: true });
       return false;
     }
     case 'EXTRACT_VISIBLE_DOM': {
+      if (!isTopFrame) return false;
       sendResponse({
         elements: extractVisibleInteractiveDom(),
         url: window.location.href,
@@ -1479,19 +1336,26 @@ chrome.runtime.onMessage.addListener((message: PandaMessage, _sender, sendRespon
       return false;
     }
     case 'FILL_SAFE_FIELDS': {
+      if (!isTopFrame) return false;
       const result = fillSafeFields(message.payload.fields);
       sendResponse(result);
       return false;
     }
     case 'START_RECORDING': {
-      sendResponse(startRecording());
+      const res = startRecording();
+      if (isTopFrame) sendResponse(res);
       return false;
     }
     case 'STOP_RECORDING': {
-      sendResponse(stopRecording());
+      const res = stopRecording();
+      if (isTopFrame) sendResponse(res);
       return false;
     }
     case 'REPLAY_STEP': {
+      if (!isTopFrame) {
+        // Subframes only answer if they actually own the target element, so they don't shadow the top frame.
+        if (!resolveStepElement(message.payload.step)) return false;
+      }
       replayStep(
         message.payload.step,
         Boolean(message.payload.confirmed),
@@ -1500,15 +1364,13 @@ chrome.runtime.onMessage.addListener((message: PandaMessage, _sender, sendRespon
       return true;
     }
     case 'CAPTURE_SNAPSHOT': {
+      if (!isTopFrame) return false;
       sendResponse(capturePageSnapshot());
       return false;
     }
     case 'RESTORE_SNAPSHOT': {
+      if (!isTopFrame) return false;
       restorePageSnapshot(message.payload.snapshot).then(sendResponse);
-      return true;
-    }
-    case 'SCRAPE_BRIEFING': {
-      scrapeBriefing(message.payload.source).then(sendResponse);
       return true;
     }
     default:

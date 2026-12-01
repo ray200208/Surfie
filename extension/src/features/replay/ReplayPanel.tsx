@@ -20,9 +20,8 @@ import {
   Clock,
 } from 'lucide-react';
 import { sendToActiveTab, type PandaMessage } from '../../shared/messages';
-import { DAILY_BRIEFING_ID, getVaultState } from '../../shared/storage';
+import { getVaultState } from '../../shared/storage';
 import type {
-  DailyBriefingData,
   ExecutionLayer,
   LanguageCode,
   ScheduleKind,
@@ -53,7 +52,6 @@ import {
   openAppForExecution,
   focusTabWindow,
   restoreTabSnapshot,
-  runDailyBriefing,
   sendStepToTab,
   buildRecipe,
   isHighStakesStep,
@@ -108,6 +106,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
   const [liveSteps, setLiveSteps] = useState<WorkflowStep[]>([]);
   const [recordedStart, setRecordedStart] = useState<string | undefined>(undefined);
   const [stepOverrides, setStepOverrides] = useState<Record<number, string>>({});
+  const [extraUploadPath, setExtraUploadPath] = useState('');
   const [quickApp, setQuickApp] = useState<MessagingAppId>('gmail');
   const [quickTo, setQuickTo] = useState('');
   const [quickSubject, setQuickSubject] = useState('');
@@ -139,8 +138,6 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
   const [schedDays, setSchedDays] = useState<number[]>([1, 5]);
   const [schedPrompt, setSchedPrompt] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [briefingLoading, setBriefingLoading] = useState(false);
-  const [briefing, setBriefing] = useState<DailyBriefingData | null>(null);
 
   const abortRef = useRef(false);
   const confirmResolverRef = useRef<((ok: boolean) => void) | null>(null);
@@ -189,6 +186,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
 
   useEffect(() => {
     setStepOverrides({});
+    setExtraUploadPath('');
     setStepStatuses([]);
     setReplayResult(null);
   }, [selectedId]);
@@ -282,12 +280,35 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
     setStepStatuses((prev) => prev.map((p, idx) => (idx === i ? s : p)));
 
   const handleStartReplay = async () => {
-    if (selectedId === DAILY_BRIEFING_ID) {
-      await handleRunDailyBriefing();
-      return;
+    const rawList = activeSteps;
+    if (!rawList.length || isReplaying) return;
+
+    // Quick-upload auto-splice: if the workflow opens a file picker (e.g. Classroom `Add or create` -> `Attach file/link` / `File`)
+    // without an explicit `upload` step, require a file path and splice the `upload` step right after the LAST file-picker click.
+    const isFileTrigger = (s: WorkflowStep) => {
+      if (s.action !== 'click') return false;
+      const lbl = (s.label || s.target?.text || '').trim();
+      return /^(file|upload|browse)$/i.test(lbl) || /attach[_\s-]*file|add\s*or\s*create/i.test(lbl);
+    };
+    const steps: WorkflowStep[] = [...rawList];
+    const hasExplicitUpload = steps.some((s) => s.action === 'upload');
+    const lastFileClickIdx = steps.reduce((acc, s, i) => (isFileTrigger(s) ? i : acc), -1);
+    if (!hasExplicitUpload && lastFileClickIdx >= 0) {
+      if (!extraUploadPath.trim()) {
+        setReplayResult({
+          ok: false,
+          msg: 'Paste a local file path (or file:// link) in "Customize Before Replay" before running.',
+        });
+        return;
+      }
+      steps.splice(lastFileClickIdx + 1, 0, {
+        action: 'upload',
+        selector: 'input[type="file"]',
+        filePath: extraUploadPath.trim(),
+        value: extraUploadPath.trim(),
+        label: 'Attach file',
+      });
     }
-    const steps = activeSteps;
-    if (!steps.length || isReplaying) return;
 
     // Validate starting URL before replay (stored on the workflow, not guessed)
     const wf = workflows.find((w) => w.id === selectedId);
@@ -674,34 +695,6 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
     setSchedules(next);
   };
 
-  const handleRunDailyBriefing = async () => {
-    if (briefingLoading || isReplaying) return;
-    setBriefingLoading(true);
-    setIsReplaying(true);
-    setBriefing(null);
-    setReplayResult(null);
-    setStepStatuses(['pending', 'pending', 'pending']);
-    setStatusNote('Starting Daily Briefing in background…');
-    try {
-      const data = await runDailyBriefing((msg, stepIdx) => {
-        setStatusNote(msg);
-        if (stepIdx !== undefined) {
-          setActiveStepIndex(stepIdx);
-          setStepStatuses([0, 1, 2].map((i) => (i < stepIdx ? 'completed' : i === stepIdx ? 'running' : 'pending')));
-        }
-      });
-      setStepStatuses(['completed', 'completed', 'completed']);
-      setBriefing(data);
-      setStatusNote('Daily Briefing ready.');
-      setReplayResult({ ok: true, msg: 'Daily Briefing completed (3 steps).' });
-    } catch (err) {
-      setReplayResult({ ok: false, msg: err instanceof Error ? err.message : 'Daily Briefing failed.' });
-    }
-    setActiveStepIndex(null);
-    setIsReplaying(false);
-    setBriefingLoading(false);
-  };
-
   const handleAbort = () => {
     abortRef.current = true;
     confirmResolverRef.current?.(false);
@@ -948,53 +941,6 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
             <Clock className="h-3.5 w-3.5" /> Show Schedules ({schedules.length})
           </button>
         </div>
-
-        {briefing && (
-          <div className="rounded-xl border border-[#331E6D] bg-white p-3 shadow-sm space-y-2 text-[11px]">
-            <div className="flex items-center justify-between">
-              <span className="font-bold text-[#331E6D]">Daily Briefing</span>
-              <button
-                type="button"
-                onClick={() => setBriefing(null)}
-                className="text-[10px] font-semibold text-[#64748B] hover:text-[#1E1B4B] cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-            <div className="space-y-1">
-              <div className="font-bold text-[#1E1B4B]">1. Today&apos;s Schedule:</div>
-              {briefing.schedule.length ? (
-                <ul className="list-disc pl-4 text-[#475569] space-y-0.5">
-                  {briefing.schedule.map((item, idx) => (
-                    <li key={`cal-${idx}`}>{item}</li>
-                  ))}
-                </ul>
-              ) : (
-                <div className="text-[#64748B] pl-2">No events found for today.</div>
-              )}
-            </div>
-            <div className="space-y-1">
-              <div className="font-bold text-[#1E1B4B]">2. Weather Today:</div>
-              <ul className="list-disc pl-4 text-[#475569] space-y-0.5">
-                {briefing.weather.split('\n').filter(Boolean).map((line, idx) => (
-                  <li key={`w-${idx}`}>{line}</li>
-                ))}
-              </ul>
-            </div>
-            <div className="space-y-1">
-              <div className="font-bold text-[#1E1B4B]">3. Assignment Deadlines:</div>
-              {briefing.deadlines.length ? (
-                <ul className="list-disc pl-4 text-[#475569] space-y-0.5">
-                  {briefing.deadlines.map((item, idx) => (
-                    <li key={`dl-${idx}`}>{item}</li>
-                  ))}
-                </ul>
-              ) : (
-                <div className="text-[#64748B] pl-2">No pending assignments found.</div>
-              )}
-            </div>
-          </div>
-        )}
 
         {createSchedOpen && (
           <div className="rounded-xl border border-[#331E6D]/30 bg-[#F3F0FF]/50 p-3 space-y-2">
@@ -1464,9 +1410,17 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
             })
             .filter((x): x is NonNullable<typeof x> => x !== null);
 
+          const needsQuickUpload =
+            !hasUploadStep &&
+            activeSteps.some((st) => {
+              if (st.action !== 'click') return false;
+              const lbl = (st.label || st.target?.text || '').trim();
+              return /^(file|upload|browse)$/i.test(lbl) || /attach[_\s-]*file|add\s*or\s*create/i.test(lbl);
+            });
+
           return (
             <div className="space-y-2">
-              {selectedId !== QUICK_ID && customizable.length > 0 && (
+              {selectedId !== QUICK_ID && (customizable.length > 0 || needsQuickUpload) && (
                 <div className="rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] p-2.5 space-y-2">
                   <div className="text-[10px] font-bold uppercase tracking-wider text-[#331E6D]">
                     Customize Before Replay
@@ -1495,7 +1449,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                           }
                           placeholder={
                             item.kind === 'upload'
-                              ? 'Enter local file path, e.g. C:\\path\\to\\file.pdf'
+                              ? 'Local file path or file:// link, e.g. C:\\path\\to\\file.pdf'
                               : 'Enter target item / assignment / user name…'
                           }
                           className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D] disabled:opacity-60"
@@ -1503,6 +1457,21 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                       )}
                     </label>
                   ))}
+                  {needsQuickUpload && (
+                    <label className="block space-y-0.5">
+                      <span className="text-[10px] font-semibold text-[#475569]">
+                        File Path or Link (local PDF/file or file:// URL)
+                      </span>
+                      <input
+                        type="text"
+                        disabled={isReplaying}
+                        value={extraUploadPath}
+                        onChange={(e) => setExtraUploadPath(e.target.value)}
+                        placeholder="Paste local path or file:// link, e.g. C:\Users\...\lab.pdf"
+                        className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D] disabled:opacity-60"
+                      />
+                    </label>
+                  )}
                 </div>
               )}
 
