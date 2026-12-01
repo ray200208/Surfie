@@ -12,16 +12,19 @@ from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).resolve().parent / ".env")
 
-DEFAULT_VOICE_ID = "21m00Tcm4TlvDq8ikWAM"
+DEFAULT_VOICE_ID = "JBFqnCBsd6RMkjVDRZzb"
 DEFAULT_TTS_MODEL = "eleven_multilingual_v2"
 TELUGU_TTS_MODEL = "eleven_v3"
 DEFAULT_STT_MODEL = "scribe_v2"
 
 ELEVENLABS_TTS_URL = "https://api.elevenlabs.io/v1/text-to-speech"
 ELEVENLABS_STT_URL = "https://api.elevenlabs.io/v1/speech-to-text"
+ELEVENLABS_VOICES_URL = "https://api.elevenlabs.io/v1/voices"
 SUPPORTED_LANGUAGES = {"en", "hi", "ta", "te"}
 MAX_TTS_CHARS = 800
 MAX_STT_AUDIO_BYTES = 10 * 1024 * 1024  # 10 MB
+
+_cached_premade_voice_id: str | None = None
 
 _MIME_TO_EXT = {
     "audio/webm": "recording.webm",
@@ -72,15 +75,61 @@ def _stt_model_chain() -> list[str]:
     return _dedupe([configured, *defaults] if configured else defaults)
 
 
+def _discover_premade_voice_id(
+    api_key: str,
+    exclude_voice_id: str | None = None,
+) -> str | None:
+    """Fetch voices for this API key and return a free-tier premade voice ID."""
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            resp = client.get(
+                ELEVENLABS_VOICES_URL,
+                headers={"xi-api-key": api_key, "Accept": "application/json"},
+            )
+    except httpx.HTTPError:
+        return None
+
+    if resp.status_code != 200:
+        return None
+
+    try:
+        voices = resp.json().get("voices") or []
+    except ValueError:
+        return None
+
+    premade = [
+        v.get("voice_id")
+        for v in voices
+        if isinstance(v, dict)
+        and v.get("voice_id")
+        and v.get("voice_id") != exclude_voice_id
+        and str(v.get("category") or "").lower() == "premade"
+    ]
+    if premade:
+        return str(premade[0])
+
+    fallback = [
+        v.get("voice_id")
+        for v in voices
+        if isinstance(v, dict)
+        and v.get("voice_id")
+        and v.get("voice_id") != exclude_voice_id
+    ]
+    return str(fallback[0]) if fallback else None
+
+
 def synthesize_speech_with_meta(text: str, language: str | None = None) -> tuple[bytes, str]:
     """Call ElevenLabs TTS API and return (audio/mpeg bytes, model_id used)."""
+    global _cached_premade_voice_id
+
     api_key = _get_api_key()
     if not api_key or api_key == "your_elevenlabs_api_key_here":
         raise ElevenLabsUnavailableError(
             "ELEVENLABS_API_KEY not configured on backend; using browser speechSynthesis fallback."
         )
 
-    voice_id = (os.getenv("ELEVENLABS_VOICE_ID") or "").strip() or DEFAULT_VOICE_ID
+    configured_voice = (os.getenv("ELEVENLABS_VOICE_ID") or "").strip()
+    voice_id = configured_voice or _cached_premade_voice_id or DEFAULT_VOICE_ID
     cleaned_text = text.strip()[:MAX_TTS_CHARS]
     if not cleaned_text:
         raise ElevenLabsUnavailableError("Text for speech synthesis cannot be empty.")
@@ -96,6 +145,7 @@ def synthesize_speech_with_meta(text: str, language: str | None = None) -> tuple
     }
 
     last_error = "ElevenLabs TTS request failed."
+    switched_voice = False
     for model_id in _tts_model_chain(lang):
         attempts: list[bool] = [True, False] if lang else [False]
         for include_lang in attempts:
@@ -110,24 +160,38 @@ def synthesize_speech_with_meta(text: str, language: str | None = None) -> tuple
             if include_lang and lang:
                 payload["language_code"] = lang
 
-            try:
-                with httpx.Client(timeout=25.0) as client:
-                    resp = client.post(
-                        f"{ELEVENLABS_TTS_URL}/{voice_id}",
-                        headers=headers,
-                        json=payload,
-                    )
-            except httpx.HTTPError as exc:
-                raise ElevenLabsUnavailableError(f"ElevenLabs network error: {exc}") from exc
+            while True:
+                try:
+                    with httpx.Client(timeout=25.0) as client:
+                        resp = client.post(
+                            f"{ELEVENLABS_TTS_URL}/{voice_id}",
+                            headers=headers,
+                            json=payload,
+                        )
+                except httpx.HTTPError as exc:
+                    raise ElevenLabsUnavailableError(f"ElevenLabs network error: {exc}") from exc
 
-            if resp.status_code == 200 and resp.content:
-                return resp.content, model_id
+                if resp.status_code == 200 and resp.content:
+                    return resp.content, model_id
 
-            detail = resp.text[:200] if resp.text else f"HTTP {resp.status_code}"
-            last_error = f"ElevenLabs TTS unavailable ({resp.status_code}, {model_id}): {detail}"
+                detail = resp.text[:200] if resp.text else f"HTTP {resp.status_code}"
+                last_error = f"ElevenLabs TTS unavailable ({resp.status_code}, {model_id}): {detail}"
 
-            # Auth / quota / rate-limit errors won't succeed on another model
-            if resp.status_code in {401, 403, 429}:
+                if (
+                    not switched_voice
+                    and (resp.status_code == 402 or "paid_plan_required" in detail)
+                ):
+                    alt_voice = _discover_premade_voice_id(api_key, exclude_voice_id=voice_id)
+                    switched_voice = True
+                    if alt_voice:
+                        voice_id = alt_voice
+                        _cached_premade_voice_id = alt_voice
+                        continue
+
+                break
+
+            # Auth / payment / quota / rate-limit errors won't succeed on another model
+            if resp.status_code in {401, 402, 403, 429}:
                 raise ElevenLabsUnavailableError(last_error)
 
             # Retry without language_code or fall back to next model on 400/404/422

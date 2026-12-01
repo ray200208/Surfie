@@ -158,3 +158,68 @@ def test_stt_invalid_base64_and_unconfigured(monkeypatch):
         json={"audio_base64": valid_b64, "mime_type": "audio/webm", "language": "ta"},
     )
     assert unconf_resp.status_code == 503
+
+
+def test_tts_402_auto_switches_to_premade_voice(monkeypatch):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    import elevenlabs_service
+    import main
+
+    calls: list[str] = []
+
+    class FakeResponse:
+        def __init__(self, status_code: int, content: bytes = b"", text: str = "", json_data=None):
+            self.status_code = status_code
+            self.content = content
+            self.text = text
+            self._json_data = json_data
+
+        def json(self):
+            return self._json_data
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, headers=None, **kwargs):
+            calls.append(f"GET {url}")
+            return FakeResponse(
+                200,
+                json_data={
+                    "voices": [
+                        {"voice_id": "lib-voice-1", "category": "professional"},
+                        {"voice_id": "premade-voice-ok", "category": "premade"},
+                    ]
+                },
+            )
+
+        def post(self, url, headers=None, json=None, **kwargs):
+            calls.append(f"POST {url}")
+            if url.endswith("/lib-voice-1"):
+                return FakeResponse(
+                    402,
+                    text='{"detail":{"type":"payment_required","code":"paid_plan_required"}}',
+                )
+            return FakeResponse(200, content=b"ID3-premade-mp3")
+
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "test-elevenlabs-key")
+    monkeypatch.setenv("ELEVENLABS_VOICE_ID", "lib-voice-1")
+    monkeypatch.setattr(elevenlabs_service, "_cached_premade_voice_id", None)
+    monkeypatch.setattr(elevenlabs_service.httpx, "Client", FakeClient)
+
+    client = TestClient(main.app)
+    resp = client.post("/api/tts", json={"text": "Hello Surfie", "language": "en"})
+    assert resp.status_code == 200
+    assert resp.content == b"ID3-premade-mp3"
+    assert resp.headers["x-voice-provider"] == "elevenlabs"
+    assert any("GET https://api.elevenlabs.io/v1/voices" == c for c in calls)
+    assert any(c.endswith("/premade-voice-ok") for c in calls)
+
