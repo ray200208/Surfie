@@ -59,7 +59,6 @@ python scripts/brownie/install_hooks.py
 ### AI & ML (`brainwave`)
 - `0c5e9f3` bump default gemini model version to 3.8 flash
 - `854984b` improve AI handling in classify commit script and generate readme sc
-- `6d204b1` implement AI logic in .githooks, .github (5 files)
 
 ### Testing & Validation (`checkpoint`)
 - `a944b0c` add checks for demo test works well browney challenge
