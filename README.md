@@ -56,8 +56,4 @@ python scripts/brownie/install_hooks.py
 
 ## Recent Progress (Live Commit Changelog)
 
-### AI & ML (`brainwave`)
-- `0c5e9f3` bump default gemini model version to 3.8 flash
-
-### Testing & Validation (`checkpoint`)
-- `a944b0c` add checks for demo test works well browney challenge
+- Initial repository setup and core architecture milestones committed on `main`.
