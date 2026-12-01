@@ -48,12 +48,24 @@ export const LANGUAGE_META: Record<LanguageCode, LanguageMeta> = {
 
 export const LANGUAGE_ORDER: LanguageCode[] = ['EN', 'HI', 'TA', 'TE'];
 
+export const VOICE_SAMPLE_TEXT: Record<LanguageCode, string> = {
+  EN: 'Hi! Surfie multilingual voice is ready to help.',
+  HI: 'नमस्ते! सर्फी आपकी मदद करने के लिए तैयार है।',
+  TA: 'வணக்கம்! சர்ஃபி உங்களுக்கு உதவத் தயாராக உள்ளது.',
+  TE: 'నమస్కారం! సర్ఫీ మీకు సహాయం చేయడానికి సిద్ధంగా ఉంది.',
+};
+
 const DEFAULT_VOICE_BACKEND_URL = 'http://127.0.0.1:8000';
 const COMPARE_CONFIG_KEY = 'pandapilot_compare_config_v1';
 const MAX_TTS_CACHE_ENTRIES = 25;
 
+interface CachedTtsEntry {
+  blob: Blob;
+  model?: string;
+}
+
 // In-memory LRU cache to avoid burning ElevenLabs Free Tier credits on repeat reads
-const ttsCache = new Map<string, Blob>();
+const ttsCache = new Map<string, CachedTtsEntry>();
 
 export async function resolveBackendBaseUrl(): Promise<string> {
   if (typeof chrome !== 'undefined' && chrome.storage?.local) {
@@ -67,22 +79,58 @@ export async function resolveBackendBaseUrl(): Promise<string> {
   return DEFAULT_VOICE_BACKEND_URL;
 }
 
+export interface VoiceBackendStatus {
+  online: boolean;
+  elevenlabsConfigured: boolean;
+  backendUrl: string;
+}
+
+export async function checkVoiceBackendStatus(): Promise<VoiceBackendStatus> {
+  const backendUrl = await resolveBackendBaseUrl();
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 3000);
+  try {
+    const res = await fetch(`${backendUrl}/health`, { signal: controller.signal });
+    if (!res.ok) {
+      return { online: false, elevenlabsConfigured: false, backendUrl };
+    }
+    const data = (await res.json()) as { elevenlabsConfigured?: boolean };
+    return {
+      online: true,
+      elevenlabsConfigured: Boolean(data.elevenlabsConfigured),
+      backendUrl,
+    };
+  } catch {
+    return { online: false, elevenlabsConfigured: false, backendUrl };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export interface TtsResponseResult {
+  blob: Blob | null;
+  provider: 'elevenlabs' | 'browser';
+  model?: string;
+  error?: string;
+}
+
 export async function requestElevenLabsTts(
   text: string,
   language: LanguageCode = 'EN',
   externalSignal?: AbortSignal
-): Promise<Blob | null> {
+): Promise<TtsResponseResult> {
   const cleaned = text.trim().slice(0, 800);
-  if (!cleaned) return null;
+  if (!cleaned) {
+    return { blob: null, provider: 'browser', error: 'Empty text' };
+  }
 
   const apiCode = LANGUAGE_META[language]?.apiCode ?? 'en';
   const cacheKey = `${apiCode}:${cleaned}`;
   const cached = ttsCache.get(cacheKey);
   if (cached) {
-    // Refresh LRU order
     ttsCache.delete(cacheKey);
     ttsCache.set(cacheKey, cached);
-    return cached;
+    return { blob: cached.blob, provider: 'elevenlabs', model: cached.model };
   }
 
   const baseUrl = await resolveBackendBaseUrl();
@@ -98,19 +146,35 @@ export async function requestElevenLabsTts(
       body: JSON.stringify({ text: cleaned, language: apiCode }),
       signal: controller.signal,
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      let detail = `Backend returned ${res.status}`;
+      try {
+        const err = (await res.json()) as { detail?: string };
+        if (err.detail) detail = err.detail;
+      } catch {
+        // ignore JSON parse errors
+      }
+      return { blob: null, provider: 'browser', error: detail };
+    }
 
     const blob = await res.blob();
-    if (!blob.size) return null;
+    if (!blob.size) {
+      return { blob: null, provider: 'browser', error: 'Empty audio returned by backend' };
+    }
 
+    const model = res.headers.get('X-Voice-Model') || undefined;
     if (ttsCache.size >= MAX_TTS_CACHE_ENTRIES) {
       const oldestKey = ttsCache.keys().next().value;
       if (oldestKey) ttsCache.delete(oldestKey);
     }
-    ttsCache.set(cacheKey, blob);
-    return blob;
-  } catch {
-    return null;
+    ttsCache.set(cacheKey, { blob, model });
+    return { blob, provider: 'elevenlabs', model };
+  } catch (err) {
+    const msg =
+      err instanceof Error && err.name === 'AbortError'
+        ? 'TTS request timed out'
+        : `Backend offline (${baseUrl})`;
+    return { blob: null, provider: 'browser', error: msg };
   } finally {
     window.clearTimeout(timer);
     externalSignal?.removeEventListener('abort', onExternalAbort);
@@ -188,6 +252,11 @@ export async function requestElevenLabsStt(
       languageCode: data.language_code,
       provider: data.provider || 'elevenlabs_scribe',
     };
+  } catch (err) {
+    if (err instanceof TypeError) {
+      throw new Error(`Backend offline (${baseUrl})`);
+    }
+    throw err;
   } finally {
     window.clearTimeout(timer);
   }

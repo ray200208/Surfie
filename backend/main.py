@@ -42,6 +42,7 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Voice-Provider", "X-Voice-Model"],
 )
 
 
@@ -101,8 +102,17 @@ def health(probe: bool = False) -> dict[str, Any]:
 @app.post("/api/tts")
 def text_to_speech(req: TtsRequest) -> Response:
     try:
-        audio_bytes = elevenlabs_service.synthesize_speech(req.text, req.language)
-        return Response(content=audio_bytes, media_type="audio/mpeg")
+        audio_bytes, model_used = elevenlabs_service.synthesize_speech_with_meta(
+            req.text, req.language
+        )
+        return Response(
+            content=audio_bytes,
+            media_type="audio/mpeg",
+            headers={
+                "X-Voice-Provider": "elevenlabs",
+                "X-Voice-Model": model_used,
+            },
+        )
     except elevenlabs_service.ElevenLabsUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 

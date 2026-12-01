@@ -72,8 +72,8 @@ def _stt_model_chain() -> list[str]:
     return _dedupe([configured, *defaults] if configured else defaults)
 
 
-def synthesize_speech(text: str, language: str | None = None) -> bytes:
-    """Call ElevenLabs TTS API and return raw audio/mpeg bytes."""
+def synthesize_speech_with_meta(text: str, language: str | None = None) -> tuple[bytes, str]:
+    """Call ElevenLabs TTS API and return (audio/mpeg bytes, model_id used)."""
     api_key = _get_api_key()
     if not api_key or api_key == "your_elevenlabs_api_key_here":
         raise ElevenLabsUnavailableError(
@@ -121,7 +121,7 @@ def synthesize_speech(text: str, language: str | None = None) -> bytes:
                 raise ElevenLabsUnavailableError(f"ElevenLabs network error: {exc}") from exc
 
             if resp.status_code == 200 and resp.content:
-                return resp.content
+                return resp.content, model_id
 
             detail = resp.text[:200] if resp.text else f"HTTP {resp.status_code}"
             last_error = f"ElevenLabs TTS unavailable ({resp.status_code}, {model_id}): {detail}"
@@ -137,6 +137,12 @@ def synthesize_speech(text: str, language: str | None = None) -> bytes:
             raise ElevenLabsUnavailableError(last_error)
 
     raise ElevenLabsUnavailableError(last_error)
+
+
+def synthesize_speech(text: str, language: str | None = None) -> bytes:
+    """Call ElevenLabs TTS API and return raw audio/mpeg bytes."""
+    audio_bytes, _ = synthesize_speech_with_meta(text, language)
+    return audio_bytes
 
 
 def _decode_audio_base64(audio_base64: str) -> bytes:

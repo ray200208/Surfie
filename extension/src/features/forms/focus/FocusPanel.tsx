@@ -178,7 +178,7 @@ export default function FocusPanel({
       const controller = new AbortController();
       autoAbortRef.current = controller;
       try {
-        const blob = await requestElevenLabsTts(cleaned, language, controller.signal);
+        const { blob } = await requestElevenLabsTts(cleaned, language, controller.signal);
         if (controller.signal.aborted) return;
         if (!blob) {
           fallbackSpeak();

@@ -46,10 +46,18 @@ def test_tts_all_supported_languages_and_telugu_model(monkeypatch):
 
     client = TestClient(main.app)
 
+    expected_models = {
+        "en": "eleven_multilingual_v2",
+        "hi": "eleven_multilingual_v2",
+        "ta": "eleven_multilingual_v2",
+        "te": "eleven_v3",
+    }
     for lang in ("en", "hi", "ta", "te"):
         resp = client.post("/api/tts", json={"text": "Hello Surfie", "language": lang})
         assert resp.status_code == 200
         assert resp.headers["content-type"].startswith("audio/mpeg")
+        assert resp.headers["x-voice-provider"] == "elevenlabs"
+        assert resp.headers["x-voice-model"] == expected_models[lang]
         assert resp.content == b"ID3-fake-mp3-bytes"
 
     assert len(seen_calls) == 4

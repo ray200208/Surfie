@@ -31,8 +31,23 @@ interface VoiceInputButtonProps {
   title?: string;
 }
 
-// Skip re-trying ElevenLabs STT for 60s after a 503/network failure to avoid double-recording friction
+// Skip re-trying ElevenLabs STT for 45s after a 503/network failure to avoid double-recording friction
 let sttFallbackUntil = 0;
+
+export function resetSttFallback(): void {
+  sttFallbackUntil = 0;
+}
+
+function summarizeSttError(raw: string): string {
+  const lower = raw.toLowerCase();
+  if (lower.includes('elevenlabs_api_key')) return 'ELEVENLABS_API_KEY missing in backend/.env';
+  if (lower.includes('backend offline') || lower.includes('failed to fetch')) {
+    return 'Backend offline on port 8000';
+  }
+  if (lower.includes('401') || lower.includes('403')) return 'Invalid ElevenLabs API key';
+  if (lower.includes('429')) return 'ElevenLabs quota/rate limit reached';
+  return raw.slice(0, 72);
+}
 
 function pickRecorderMimeType(): string | undefined {
   if (typeof MediaRecorder === 'undefined') return undefined;
@@ -104,7 +119,7 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
     if (!SpeechRec) {
       setState('idle');
       emitStatus(
-        fallbackNotice ?? 'Voice input unavailable here. Please check mic permissions or backend.',
+        fallbackNotice ?? 'Voice input unavailable here. Check mic permissions or backend.',
         4500
       );
       return;
@@ -121,7 +136,7 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
         const transcript = (event.results?.[0]?.[0]?.transcript ?? '').trim();
         if (transcript) {
           onTranscript(transcript);
-          emitStatus(`Heard (${meta.name}): "${transcript}"`, 3500);
+          emitStatus(`Chrome voice (${meta.shortLabel}): "${transcript}"`, 3500);
         }
       };
       rec.onerror = (event) => {
@@ -141,8 +156,8 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
       setState('recording');
       emitStatus(
         fallbackNotice
-          ? `${fallbackNotice} Listening (${meta.name})…`
-          : `Listening (${meta.name})… tap stop when done`
+          ? `${fallbackNotice} — Listening (${meta.name})…`
+          : `Browser voice (${meta.name})… tap stop when done`
       );
     } catch {
       setState('idle');
@@ -165,7 +180,6 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
 
     const meta = LANGUAGE_META[language] ?? LANGUAGE_META.EN;
 
-    // If ElevenLabs recently failed/unavailable, use Web Speech API directly for smooth UX
     if (
       Date.now() < sttFallbackUntil ||
       typeof navigator === 'undefined' ||
@@ -197,33 +211,34 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
 
         if (blob.size < 200) {
           setState('idle');
-          emitStatus('Clip too short — hold/speak a bit longer.', 3000);
+          emitStatus('Clip too short — speak a bit longer.', 3000);
           return;
         }
 
         setState('transcribing');
-        emitStatus(`Transcribing (${meta.name})…`);
+        emitStatus(`ElevenLabs STT (${meta.name})…`);
         try {
           const result = await requestElevenLabsStt(blob, language);
           onTranscript(result.text);
-          emitStatus(`ElevenLabs (${meta.shortLabel}): "${result.text}"`, 3500);
+          emitStatus(`✓ ElevenLabs (${meta.shortLabel}): "${result.text}"`, 4000);
           setState('idle');
-        } catch {
-          sttFallbackUntil = Date.now() + 60_000;
+        } catch (err) {
+          sttFallbackUntil = Date.now() + 45_000;
           setState('idle');
-          emitStatus('ElevenLabs STT offline — switched to browser voice. Tap mic to speak.', 4500);
+          const reason = err instanceof Error ? summarizeSttError(err.message) : 'ElevenLabs unavailable';
+          emitStatus(`ElevenLabs skipped (${reason}). Tap mic again for Chrome voice.`, 5500);
         }
       };
 
       recorder.onerror = () => {
         cleanupMedia();
-        sttFallbackUntil = Date.now() + 60_000;
+        sttFallbackUntil = Date.now() + 45_000;
         startWebSpeechFallback();
       };
 
       recorder.start();
       setState('recording');
-      emitStatus(`Recording (${meta.name})… tap stop when done`);
+      emitStatus(`Recording for ElevenLabs (${meta.name})… tap stop`);
     } catch (err) {
       cleanupMedia();
       const msg = err instanceof Error ? err.message.toLowerCase() : '';

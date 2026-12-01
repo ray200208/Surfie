@@ -3,12 +3,19 @@ import { Loader2, Square, Volume2 } from 'lucide-react';
 import type { LanguageCode } from '../shared/types';
 import { LANGUAGE_META, requestElevenLabsTts } from '../shared/voiceClient';
 
+export interface PlaybackResultInfo {
+  provider: 'elevenlabs' | 'browser';
+  model?: string;
+  error?: string;
+}
+
 interface ReadAloudButtonProps {
   text: string;
   language?: LanguageCode;
   label?: string;
   compact?: boolean;
   className?: string;
+  onPlaybackResult?: (info: PlaybackResultInfo) => void;
 }
 
 export const ReadAloudButton: React.FC<ReadAloudButtonProps> = ({
@@ -17,6 +24,7 @@ export const ReadAloudButton: React.FC<ReadAloudButtonProps> = ({
   label = 'Read aloud',
   compact = false,
   className = '',
+  onPlaybackResult,
 }) => {
   const [state, setState] = useState<'idle' | 'loading' | 'playing'>('idle');
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -43,7 +51,8 @@ export const ReadAloudButton: React.FC<ReadAloudButtonProps> = ({
 
   useEffect(() => () => stopPlayback(), []);
 
-  const speakWithBrowserFallback = (content: string) => {
+  const speakWithBrowserFallback = (content: string, error?: string) => {
+    onPlaybackResult?.({ provider: 'browser', error });
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
       setState('idle');
       return;
@@ -72,31 +81,35 @@ export const ReadAloudButton: React.FC<ReadAloudButtonProps> = ({
     abortRef.current = controller;
 
     try {
-      const blob = await requestElevenLabsTts(cleaned, language, controller.signal);
+      const result = await requestElevenLabsTts(cleaned, language, controller.signal);
       if (controller.signal.aborted) {
         setState('idle');
         return;
       }
 
-      if (!blob) {
-        speakWithBrowserFallback(cleaned);
+      if (!result.blob) {
+        speakWithBrowserFallback(cleaned, result.error);
         return;
       }
 
-      const url = URL.createObjectURL(blob);
+      const url = URL.createObjectURL(result.blob);
       objectUrlRef.current = url;
       const audio = new Audio(url);
       audioRef.current = audio;
       audio.onended = () => stopPlayback();
       audio.onerror = () => {
         stopPlayback();
-        speakWithBrowserFallback(cleaned);
+        speakWithBrowserFallback(cleaned, 'Browser audio playback failed');
       };
       setState('playing');
+      onPlaybackResult?.({ provider: 'elevenlabs', model: result.model });
       await audio.play();
-    } catch {
+    } catch (err) {
       if (!controller.signal.aborted) {
-        speakWithBrowserFallback(cleaned);
+        speakWithBrowserFallback(
+          cleaned,
+          err instanceof Error ? err.message : 'ElevenLabs playback error'
+        );
       } else {
         setState('idle');
       }
