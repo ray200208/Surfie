@@ -475,14 +475,18 @@ export async function sendStepToTab(
   step: WorkflowStep,
   confirmed: boolean,
   isAborted: () => boolean,
-  timeoutMs = 12000
+  timeoutMs = 12000,
+  expectedLabel?: string
 ): Promise<ReplayStepResult> {
   const end = Date.now() + timeoutMs;
   let lastErr = 'Timed out';
   while (Date.now() < end && !isAborted()) {
     try {
       await waitForTabLoaded(tabId, 8000);
-      const res = await sendToTab(tabId, { type: 'REPLAY_STEP', payload: { step, confirmed } });
+      const res = await sendToTab(tabId, {
+        type: 'REPLAY_STEP',
+        payload: { step, confirmed, expectedLabel },
+      });
       if (step.action === 'upload' && res.ok) {
         const filePath = (step.filePath ?? step.value ?? '').trim();
         if (!filePath) {
@@ -508,14 +512,18 @@ export async function sendStepWithRetry(
   step: WorkflowStep,
   confirmed: boolean,
   isAborted: () => boolean,
-  timeoutMs = 10000
+  timeoutMs = 10000,
+  expectedLabel?: string
 ): Promise<ReplayStepResult> {
   const end = Date.now() + timeoutMs;
   let lastErr = 'Timed out';
   while (Date.now() < end && !isAborted()) {
     try {
       await waitForActiveTabLoaded(8000);
-      const res = await sendToActiveTab({ type: 'REPLAY_STEP', payload: { step, confirmed } });
+      const res = await sendToActiveTab({
+        type: 'REPLAY_STEP',
+        payload: { step, confirmed, expectedLabel },
+      });
       if (step.action === 'upload' && res.ok) {
         const filePath = (step.filePath ?? step.value ?? '').trim();
         if (!filePath) {

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Sparkles, Eraser, CheckCircle2, AlertTriangle, Globe } from 'lucide-react';
 import { sendToActiveTab } from '../../shared/messages';
 import type { ExecutionLayer, LanguageCode, PageContext } from '../../shared/types';
+import { ReadAloudButton } from '../../sidepanel/ReadAloudButton';
 
 interface DiscoveryPanelProps {
   language: LanguageCode;
@@ -65,16 +66,27 @@ export const DiscoveryPanel: React.FC<DiscoveryPanelProps> = ({ language, onLaye
   return (
     <div className="space-y-3.5">
       <div className="rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-xs space-y-3">
-        <div>
-          <span className="text-[10px] font-bold uppercase tracking-wider text-[#331E6D]">
-            Mode 1 • Teammate 1 (Discovery &amp; Spotlight)
-          </span>
-          <h2 className="text-sm font-bold text-[#1E1B4B] mt-0.5">
-            Guided Spotlight &amp; Page Inspector
-          </h2>
-          <p className="text-[11px] text-[#475569] mt-0.5">
-            Ping the live webpage and draw an isolated Shadow DOM spotlight ring onto the first visible heading or button.
-          </p>
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <span className="text-[10px] font-bold uppercase tracking-wider text-[#331E6D]">
+              Mode 1 • Discovery &amp; Spotlight
+            </span>
+            <h2 className="text-sm font-bold text-[#1E1B4B] mt-0.5">
+              Guided Spotlight &amp; Page Inspector
+            </h2>
+            <p className="text-[11px] text-[#475569] mt-0.5">
+              Ping the live webpage and draw an isolated Shadow DOM spotlight ring onto the first visible heading or button.
+            </p>
+          </div>
+          <ReadAloudButton
+            text={
+              statusMessage
+                ? `${statusMessage} ${pageContext ? `Page: ${pageContext.title}.` : ''}`
+                : 'Guided Spotlight highlights the key action on this webpage using an isolated overlay.'
+            }
+            language={language}
+            compact
+          />
         </div>
 
         <div className="flex items-center gap-2">

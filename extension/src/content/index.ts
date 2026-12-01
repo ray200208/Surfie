@@ -887,7 +887,11 @@ function setNativeValue(el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectE
   else el.value = value;
 }
 
-async function replayStep(step: WorkflowStep, confirmed = false): Promise<ReplayStepResult> {
+async function replayStep(
+  step: WorkflowStep,
+  confirmed = false,
+  expectedLabel?: string
+): Promise<ReplayStepResult> {
   if (step.action === 'scroll') {
     const [x, y] = (step.value ?? '0,0').split(',').map(Number);
     window.scrollTo({ left: x || 0, top: y || 0, behavior: 'auto' });
@@ -924,6 +928,28 @@ async function replayStep(step: WorkflowStep, confirmed = false): Promise<Replay
         error: `Pre-Submit Safety Gate paused before clicking "${matchedText}". Pass confirmed: true after user approval.`,
       };
     }
+
+    // Just-in-Time Re-Verification: abort if the live target button text/aria-label mutated after preview
+    if (confirmed && expectedLabel && expectedLabel.trim()) {
+      const liveText = cleanNotificationBadge(
+        normText(el.getAttribute('aria-label') || el.textContent || (el as HTMLInputElement).value || matchedText)
+      );
+      const expectedNorm = lc(cleanNotificationBadge(expectedLabel));
+      const liveNorm = lc(liveText);
+      const labelsMatch =
+        liveNorm === expectedNorm ||
+        (expectedNorm.length >= 3 && liveNorm.includes(expectedNorm)) ||
+        (liveNorm.length >= 3 && expectedNorm.includes(liveNorm));
+      if (!labelsMatch) {
+        return {
+          ok: false,
+          status: 'label_mismatch',
+          matchedText: liveText,
+          error: `SAFETY GATE ABORTED — Target button mutated between preview ("${expectedLabel.trim()}") and click ("${liveText || 'unknown'}")!`,
+        };
+      }
+    }
+
     if (el instanceof HTMLElement) {
       const clickTarget =
         el instanceof HTMLAnchorElement || el instanceof HTMLButtonElement
@@ -1241,7 +1267,11 @@ chrome.runtime.onMessage.addListener((message: PandaMessage, _sender, sendRespon
       return false;
     }
     case 'REPLAY_STEP': {
-      replayStep(message.payload.step, Boolean(message.payload.confirmed)).then(sendResponse);
+      replayStep(
+        message.payload.step,
+        Boolean(message.payload.confirmed),
+        message.payload.expectedLabel
+      ).then(sendResponse);
       return true;
     }
     case 'CAPTURE_SNAPSHOT': {

@@ -181,7 +181,7 @@ export function App() {
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <PandaEmblem size={26} />
-            <span className="text-sm font-extrabold tracking-tight text-[#1E1B4B]">PandaPilot</span>
+            <span className="text-sm font-extrabold tracking-tight text-[#1E1B4B]">Surfie</span>
           </div>
 
           <div
@@ -230,7 +230,7 @@ export function App() {
                   ? 'தமிழ் / Tanglish-ல் கேளுங்கள்...'
                   : language === 'HI'
                     ? 'हिंदी में पूछें...'
-                    : 'Ask PandaPilot about this tab...'
+                    : 'Ask Surfie about this tab...'
               }
               className="w-full rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] pl-3 pr-8 py-1.5 text-xs text-[#1E1B4B] placeholder:text-[#94A3B8] focus:border-[#331E6D] focus:bg-white focus:outline-none"
             />
