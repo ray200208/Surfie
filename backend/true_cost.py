@@ -164,6 +164,7 @@ def rank_options(
     priority: str = "balanced",
     max_budget: float | None = None,
     answers: dict[str, str] | None = None,
+    dynamic_weights: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Score normalized options deterministically across value, specs, fit, and trust."""
     if not options:
@@ -179,6 +180,15 @@ def rank_options(
     if priority == "fewest_traps":
         priority = "best_rated"
     weights = PRIORITY_WEIGHTS.get(priority, PRIORITY_WEIGHTS["balanced"])
+    dynamic_reason = ""
+    if priority == "balanced" and dynamic_weights:
+        dv = max(0.05, float(dynamic_weights.get("value", 0.30)))
+        ds = max(0.05, float(dynamic_weights.get("specs", 0.30)))
+        df = max(0.05, float(dynamic_weights.get("fit", 0.25)))
+        dt = max(0.05, float(dynamic_weights.get("trust", 0.15)))
+        total_w = dv + ds + df + dt
+        weights = (dv / total_w, ds / total_w, df / total_w, dt / total_w)
+        dynamic_reason = str(dynamic_weights.get("reason") or "").strip()
     priced = [o for o in options if o.get("total_cost") is not None]
     min_cost = min((o["total_cost"] for o in priced), default=0)
     max_cost = max((o["total_cost"] for o in priced), default=min_cost)
@@ -266,7 +276,9 @@ def rank_options(
     winner_scores = winner["scores"]
 
     rationale: list[str] = [
-        f"Top overall match for {priority.replace('_', ' ')} criteria."
+        dynamic_reason
+        if dynamic_reason
+        else f"Top overall match for {priority.replace('_', ' ')} criteria."
     ]
 
     verdict_note = (winner.get("verdict_note") or "").strip()

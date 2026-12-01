@@ -69,11 +69,48 @@ class TabSnapshotInput(BaseModel):
     price_selector: str = ""
 
 
+class DynamicWeights(BaseModel):
+    value: float = 0.30
+    specs: float = 0.30
+    fit: float = 0.25
+    trust: float = 0.15
+    reason: str = ""
+
+
+class ProductCandidate(BaseModel):
+    id: str
+    name: str
+    brand: str = ""
+    reason: str
+    estimated_price: float | None = None
+    currency: str = "INR"
+    domain: str
+    url: str
+    fallback_urls: list[str] = Field(default_factory=list)
+    default_selected: bool = False
+
+
+class DiscoverRequest(BaseModel):
+    prompt: str = Field(..., min_length=2, max_length=600)
+    category: CompareCategory = "general"
+    answers: dict[str, str] = Field(default_factory=dict)
+
+
+class DiscoverResponse(BaseModel):
+    normalized_goal: str
+    products: list[ProductCandidate]
+    weights: DynamicWeights
+    max_budget: float | None = None
+    search_provider: str = "Gemini Search Grounding"
+    powered_by: str = "FastAPI + Gemini Flash"
+
+
 class AnalyzeRequest(BaseModel):
     prompt: str = Field(..., min_length=2, max_length=600)
     category: CompareCategory = "general"
     answers: dict[str, str] = Field(default_factory=dict)
     tabs: list[TabSnapshotInput] = Field(..., min_length=1)
+    dynamic_weights: DynamicWeights | None = None
 
 
 class NormalizedOption(BaseModel):
@@ -126,6 +163,7 @@ class AnalyzeResponse(BaseModel):
     recommendation: RecommendedDecision
     priority_used: ComparePriority = "balanced"
     criteria_keys: list[str] = Field(default_factory=list)
+    dynamic_weights: DynamicWeights | None = None
     powered_by: str = "FastAPI + Gemini Flash"
     execution_layer: str = "LAYER_C_DOM"
 

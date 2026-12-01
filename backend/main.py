@@ -12,11 +12,14 @@ from fastapi.responses import Response
 
 import elevenlabs_service
 import gemini_service
+import serper_service
 from schemas import (
     AnalyzeRequest,
     AnalyzeResponse,
     ClarifyRequest,
     ClarifyResponse,
+    DiscoverRequest,
+    DiscoverResponse,
     NormalizedOption,
     RecommendedDecision,
     TtsRequest,
@@ -78,6 +81,7 @@ def health(probe: bool = False) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "status": "ok",
         "geminiConfigured": gemini_service.is_gemini_configured(),
+        "serperConfigured": serper_service.is_serper_configured(),
         "elevenlabsConfigured": elevenlabs_service.is_elevenlabs_configured(),
         "keyMode": gemini_service.get_key_mode(),
         "fastModel": gemini_service.FAST_MODEL,
@@ -118,6 +122,28 @@ def clarify_compare(req: ClarifyRequest) -> ClarifyResponse:
         elapsed = time.perf_counter() - started
         print(f"[PandaPilot] /api/compare/clarify failed in {elapsed:.2f}s: {exc}", flush=True)
         raise HTTPException(status_code=502, detail=f"Gemini clarify error: {exc}") from exc
+
+
+@app.post("/api/compare/discover", response_model=DiscoverResponse)
+def discover_compare(req: DiscoverRequest) -> DiscoverResponse:
+    if not gemini_service.is_gemini_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="GEMINI_API_KEY not configured on backend; client fallback active.",
+        )
+    started = time.perf_counter()
+    try:
+        res = gemini_service.discover_products(req)
+        elapsed = time.perf_counter() - started
+        print(
+            f"[PandaPilot] /api/compare/discover ok in {elapsed:.2f}s (provider={res.search_provider})",
+            flush=True,
+        )
+        return res
+    except Exception as exc:
+        elapsed = time.perf_counter() - started
+        print(f"[PandaPilot] /api/compare/discover failed in {elapsed:.2f}s: {exc}", flush=True)
+        raise HTTPException(status_code=502, detail=f"Product discovery error: {exc}") from exc
 
 
 @app.post("/api/compare/analyze", response_model=AnalyzeResponse)
@@ -208,7 +234,14 @@ def analyze_compare(req: AnalyzeRequest) -> AnalyzeResponse:
 
     priority = _parse_priority_from_answers(req.answers)
     max_budget = _parse_budget_from_answers(req.answers)
-    rec = rank_options(options_as_dicts, priority=priority, max_budget=max_budget, answers=req.answers)
+    dyn_weights = req.dynamic_weights.model_dump() if req.dynamic_weights else None
+    rec = rank_options(
+        options_as_dicts,
+        priority=priority,
+        max_budget=max_budget,
+        answers=req.answers,
+        dynamic_weights=dyn_weights,
+    )
 
     criteria_keys: list[str] = []
     for opt in options_as_dicts:
@@ -237,6 +270,7 @@ def analyze_compare(req: AnalyzeRequest) -> AnalyzeResponse:
         recommendation=RecommendedDecision.model_validate(rec),
         priority_used=priority,
         criteria_keys=criteria_keys,
+        dynamic_weights=req.dynamic_weights,
         powered_by=f"FastAPI + {used_model}",
         execution_layer="LAYER_C_DOM",
     )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 import re
@@ -13,11 +14,16 @@ from urllib.parse import quote_plus, urlparse
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
 
+import serper_service
 from schemas import (
     AnalyzeRequest,
     BillingCycle,
     ClarifyRequest,
     ClarifyResponse,
+    DiscoverRequest,
+    DiscoverResponse,
+    DynamicWeights,
+    ProductCandidate,
 )
 
 load_dotenv(Path(__file__).resolve().parent / ".env")
@@ -106,12 +112,12 @@ def _is_retryable_model_error(exc: Exception) -> bool:
     return any(marker in msg for marker in markers)
 
 
-def _generate_json(
+def _generate_response(
     contents: str,
     config_builder: Callable[[str], Any],
     models: list[str] | None = None,
-) -> tuple[str, str]:
-    """Generate JSON across ordered Gemini fallback models, returning (text, used_model)."""
+) -> tuple[Any, str]:
+    """Generate a response across ordered Gemini fallback models, returning (response, used_model)."""
     global _last_working_model
     client = _get_client()
     candidates = models or get_model_chain()
@@ -129,7 +135,7 @@ def _generate_json(
                     f"[PandaPilot] Gemini failover succeeded on {candidate}",
                     flush=True,
                 )
-            return response.text, candidate
+            return response, candidate
         except Exception as exc:
             msg = str(exc)
             if get_key_mode() == "ai_studio" and (
@@ -141,7 +147,7 @@ def _generate_json(
                         model=candidate, contents=contents, config=config
                     )
                     _last_working_model = candidate
-                    return response.text, candidate
+                    return response, candidate
                 except Exception as vertex_exc:
                     exc = vertex_exc
 
@@ -152,7 +158,7 @@ def _generate_json(
                         model=candidate, contents=contents, config=config
                     )
                     _last_working_model = candidate
-                    return response.text, candidate
+                    return response, candidate
                 except Exception as retry_exc:
                     exc = retry_exc
 
@@ -167,6 +173,16 @@ def _generate_json(
 
     assert last_exc is not None
     raise last_exc
+
+
+def _generate_json(
+    contents: str,
+    config_builder: Callable[[str], Any],
+    models: list[str] | None = None,
+) -> tuple[str, str]:
+    """Generate JSON across ordered Gemini fallback models, returning (text, used_model)."""
+    response, candidate = _generate_response(contents, config_builder, models=models)
+    return response.text, candidate
 
 
 def probe_gemini_live() -> dict[str, Any]:
@@ -479,3 +495,282 @@ def extract_options_from_tabs(req: AnalyzeRequest) -> tuple[str, list[dict], str
         d["specs"] = {item.key: item.value for item in opt.specs if item.key}
         converted.append(d)
     return batch.normalized_goal, converted, used_model
+
+
+class _RawProductPick(BaseModel):
+    id: str
+    name: str
+    brand: str = ""
+    reason: str
+    estimated_price: float | None = None
+    currency: str = "INR"
+    default_selected: bool = False
+
+
+class _DiscoverModelOutput(BaseModel):
+    normalized_goal: str
+    weights: DynamicWeights
+    products: list[_RawProductPick]
+
+
+def _extract_max_budget(prompt: str, answers: dict[str, str]) -> float | None:
+    sources = [answers.get("budget", ""), prompt, *answers.values()]
+    for src in sources:
+        if not src:
+            continue
+        cap = re.search(
+            r"(?:under|below|max|upto|up to|within|<=|budget[^\d]{0,12})\s*(?:₹|rs\.?|inr|\$)?\s*([\d,]{3,7})",
+            src,
+            flags=re.IGNORECASE,
+        )
+        if cap:
+            try:
+                val = float(cap.group(1).replace(",", ""))
+                if val > 0:
+                    return val
+            except ValueError:
+                pass
+    if answers.get("budget"):
+        plain = re.search(r"(?:₹|rs\.?|inr|\$)?\s*([\d,]{3,7})", answers["budget"], flags=re.IGNORECASE)
+        if plain:
+            try:
+                val = float(plain.group(1).replace(",", ""))
+                if val > 0:
+                    return val
+            except ValueError:
+                pass
+    return None
+
+
+def _derive_fallback_weights(prompt: str, answers: dict[str, str]) -> DynamicWeights:
+    joined = f"{prompt} {' '.join(answers.values())}".lower()
+    v, s, f, t = 0.30, 0.30, 0.25, 0.15
+    reasons: list[str] = []
+    if any(k in joined for k in ("cheap", "budget", "under", "below", "lowest", "affordable", "cost")):
+        v += 0.20
+        reasons.append("budget/price focus")
+    if any(k in joined for k in ("spec", "battery", "ram", "gpu", "speed", "ergonomic", "lumbar", "warranty", "feature")):
+        s += 0.18
+        reasons.append("spec requirements")
+    if any(k in joined for k in ("rating", "rated", "review", "reliable", "trusted", "best")):
+        t += 0.16
+        reasons.append("rating reliability")
+    if any(k in joined for k in ("comfort", "coding", "travel", "gaming", "no ", "avoid", "without")):
+        f += 0.16
+        reasons.append("use-case & constraints")
+
+    total = v + s + f + t
+    return DynamicWeights(
+        value=round(v / total, 3),
+        specs=round(s / total, 3),
+        fit=round(f / total, 3),
+        trust=round(1.0 - round(v / total, 3) - round(s / total, 3) - round(f / total, 3), 3),
+        reason=f"Tailored from prompt ({', '.join(reasons) or 'balanced priorities'}).",
+    )
+
+
+def _normalize_weights(w: DynamicWeights) -> DynamicWeights:
+    vals = [max(0.05, float(w.value)), max(0.05, float(w.specs)), max(0.05, float(w.fit)), max(0.05, float(w.trust))]
+    total = sum(vals)
+    v, s, f, _ = [round(x / total, 3) for x in vals]
+    t = round(max(0.05, 1.0 - v - s - f), 3)
+    return DynamicWeights(value=v, specs=s, fit=f, trust=t, reason=(w.reason or "").strip())
+
+
+def _discover_with_google_search_grounding(
+    prompt: str,
+    category: str,
+    answers: dict[str, str],
+    max_budget: float | None,
+    gl: str,
+) -> tuple[str, list[dict[str, str]], str]:
+    """Run Gemini with Google Search Grounding (no response_mime_type) to gather live web options & URLs."""
+    from google.genai import types
+
+    region = "United States (USD)" if gl == "us" else "India (INR ₹)"
+    budget_line = f"Strict max budget: {max_budget}. " if max_budget else ""
+    search_prompt = (
+        f"Find 5 specific, real, currently available {category} options in {region} matching:\n"
+        f"Goal: {prompt}\n"
+        f"Preferences & constraints: {json.dumps(answers)}\n"
+        f"{budget_line}"
+        "List exact product/plan names, brand, approximate price, and official/store URLs. "
+        "Exclude sponsored ads, discontinued items, and anything violating constraints."
+    )
+
+    resp, used_model = _generate_response(
+        contents=search_prompt,
+        config_builder=lambda m: types.GenerateContentConfig(
+            tools=[types.Tool(google_search=types.GoogleSearch())],
+            temperature=0.2,
+            thinking_config=_thinking_config(m),
+        ),
+    )
+
+    grounded_urls: list[dict[str, str]] = []
+    try:
+        candidates = getattr(resp, "candidates", None) or []
+        if candidates:
+            gm = getattr(candidates[0], "grounding_metadata", None)
+            chunks = getattr(gm, "grounding_chunks", None) or []
+            for chunk in chunks:
+                web = getattr(chunk, "web", None)
+                uri = getattr(web, "uri", None) if web else None
+                title = getattr(web, "title", None) if web else None
+                if uri and isinstance(uri, str) and not serper_service._is_blocked_result_url(uri):
+                    grounded_urls.append({"url": uri, "title": str(title or "")})
+    except Exception:
+        pass
+
+    return (resp.text or "").strip(), grounded_urls, used_model
+
+
+def _match_grounded_url(
+    product_name: str,
+    grounded_urls: list[dict[str, str]],
+    gl: str,
+    category: str,
+) -> tuple[str, str, list[str]]:
+    tokens = [t for t in re.split(r"[^a-z0-9]+", product_name.lower()) if len(t) >= 3]
+    scored: list[tuple[int, str]] = []
+    for item in grounded_urls:
+        uri = item["url"]
+        hay = f"{item['title']} {uri}".lower()
+        hits = sum(1 for tok in tokens if tok in hay)
+        if hits > 0:
+            scored.append((hits, uri))
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+
+    if scored:
+        primary = scored[0][1]
+        fallbacks = [u for _, u in scored[1:3] if u != primary]
+        return primary, serper_service._extract_domain(primary) or "web", fallbacks
+
+    encoded = quote_plus(product_name.strip())
+    if category in ("product", "general"):
+        host = "amazon.com" if gl == "us" else "amazon.in"
+        return f"https://www.{host}/s?k={encoded}", host, []
+    return f"https://www.google.com/search?q={encoded}", "google.com", []
+
+
+def discover_products(req: DiscoverRequest) -> DiscoverResponse:
+    """Product-first discovery: derive dynamic weights, shortlist 5 real products, and resolve live store URLs."""
+    from google.genai import types
+
+    max_budget = _extract_max_budget(req.prompt, req.answers)
+    gl = "us" if _is_non_india_query(f"{req.prompt} {' '.join(req.answers.values())}") else "in"
+    currency = "USD" if gl == "us" else "INR"
+    serper_active = serper_service.is_serper_configured()
+
+    serper_candidates: list[dict[str, Any]] = []
+    if serper_active and req.category in ("product", "general"):
+        serper_candidates = serper_service.discover_shopping_candidates(
+            req.prompt, max_budget=max_budget, gl=gl
+        )
+
+    grounding_notes = ""
+    grounded_urls: list[dict[str, str]] = []
+    used_search_grounding = False
+    if len(serper_candidates) < 3:
+        try:
+            grounding_notes, grounded_urls, _ = _discover_with_google_search_grounding(
+                req.prompt, req.category, req.answers, max_budget, gl
+            )
+            used_search_grounding = True
+        except Exception:
+            grounding_notes = ""
+
+    shortlist_prompt = (
+        "You are PandaPilot's Product-First Discovery Planner.\n"
+        "Given the user's goal, clarifying answers, and live search evidence:\n"
+        "1) Derive dynamic ranking weights (`value`, `specs`, `fit`, `trust`, summing to 1.0) plus a concise 1-sentence `reason` "
+        "reflecting what matters most in the user's prompt & answers (e.g., strict low price -> higher `value`; ergonomics/material/avoidances -> higher `fit`/`specs`; top reviews -> higher `trust`).\n"
+        "2) Shortlist 5 DISTINCT, CONCRETE, REAL products/models/plans (NEVER store names like 'Amazon' or 'Flipkart').\n"
+        "3) Strictly respect `max_budget` (ONLY pick products priced at or below max_budget when max_budget is given, unless fewer than 5 exist) and strictly avoid any user `dealbreakers`.\n"
+        "4) Prefer items corroborated in `live_shopping_candidates` or `web_grounding_notes`.\n"
+        "5) Set `default_selected=true` ONLY on the top 3 matches and `false` on items 4-5."
+    )
+
+    payload = {
+        "prompt": req.prompt,
+        "category": req.category,
+        "currency": currency,
+        "max_budget": max_budget,
+        "answers": req.answers,
+        "live_shopping_candidates": serper_candidates[:12],
+        "web_grounding_notes": grounding_notes[:2400],
+    }
+
+    raw_text, used_model = _generate_json(
+        contents=f"{shortlist_prompt}\n\nPAYLOAD:\n{json.dumps(payload)}",
+        config_builder=lambda m: types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=_DiscoverModelOutput,
+            temperature=0.2,
+            thinking_config=_thinking_config(m),
+        ),
+    )
+
+    parsed = _DiscoverModelOutput.model_validate_json(raw_text)
+    weights = _normalize_weights(parsed.weights)
+    if not weights.reason:
+        weights.reason = _derive_fallback_weights(req.prompt, req.answers).reason
+
+    picks = parsed.products[:5]
+
+    def _resolve_one(idx: int, pick: _RawProductPick) -> ProductCandidate:
+        est_price = pick.estimated_price
+        if est_price is None and serper_candidates:
+            pick_tokens = [t for t in re.split(r"[^a-z0-9]+", pick.name.lower()) if len(t) >= 3]
+            for cand in serper_candidates:
+                ct = cand["title"].lower()
+                if pick_tokens and sum(1 for t in pick_tokens if t in ct) >= min(2, len(pick_tokens)):
+                    est_price = cand.get("price")
+                    break
+
+        if serper_active:
+            resolved = serper_service.resolve_product_urls(
+                pick.name, max_budget=max_budget, gl=gl, category=req.category
+            )
+            url = resolved["primary_url"]
+            domain = resolved["domain"]
+            fallback_urls = resolved["fallback_urls"]
+        else:
+            url, domain, fallback_urls = _match_grounded_url(
+                pick.name, grounded_urls, gl, req.category
+            )
+
+        return ProductCandidate(
+            id=pick.id or f"prod-{idx + 1}",
+            name=pick.name,
+            brand=pick.brand,
+            reason=pick.reason,
+            estimated_price=est_price,
+            currency=pick.currency or currency,
+            domain=domain,
+            url=url,
+            fallback_urls=fallback_urls,
+            default_selected=idx < 3 if not any(p.default_selected for p in picks) else pick.default_selected,
+        )
+
+    if serper_active and len(picks) > 1:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+            products = list(pool.map(lambda pair: _resolve_one(pair[0], pair[1]), enumerate(picks)))
+    else:
+        products = [_resolve_one(idx, p) for idx, p in enumerate(picks)]
+
+    if serper_active and used_search_grounding:
+        provider = "Serper + Gemini Search Grounding"
+    elif serper_active:
+        provider = "Serper + Gemini"
+    else:
+        provider = "Gemini Search Grounding"
+
+    return DiscoverResponse(
+        normalized_goal=parsed.normalized_goal or req.prompt[:64],
+        products=products,
+        weights=weights,
+        max_budget=max_budget,
+        search_provider=provider,
+        powered_by=f"FastAPI + {used_model}",
+    )
