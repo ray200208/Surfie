@@ -20,13 +20,15 @@ import { ReadAloudButton } from '../../../sidepanel/ReadAloudButton';
 export interface FocusPanelProps {
   form: FocusForm;
   isActive?: boolean;
+  isSyncing?: boolean;
   initialLanguage?: LanguageCode;
   onLanguageChange?: (language: LanguageCode) => void;
   jumpToFieldId?: string | null;
   onJumpHandled?: () => void;
   onRefreshOptions?: () => void;
   onFormChange?: (form: FocusForm) => void;
-  onFieldCommit?: (field: FocusFieldModel, value: string) => void;
+  onFieldCommit?: (field: FocusFieldModel, value: string) => Promise<void> | void;
+  onCommitStep?: (fields: FocusFieldModel[]) => Promise<void>;
   onActiveFieldsChange?: (fieldIds: string[]) => void;
   onExit?: () => void;
   onConfirm?: (values: Record<string, string>) => void;
@@ -45,6 +47,7 @@ function isFieldAnswered(field: FocusForm['fields'][number]): boolean {
 export default function FocusPanel({
   form,
   isActive = true,
+  isSyncing = false,
   initialLanguage = 'EN',
   onLanguageChange,
   jumpToFieldId,
@@ -52,6 +55,7 @@ export default function FocusPanel({
   onRefreshOptions,
   onFormChange,
   onFieldCommit,
+  onCommitStep,
   onActiveFieldsChange,
   onExit,
   onConfirm,
@@ -216,24 +220,23 @@ export default function FocusPanel({
     [plan.steps.length]
   );
 
-  const commitCurrentStepFields = useCallback(() => {
-    if (!onFieldCommit || currentStep.kind === 'review') return;
-    for (const field of stepFields) {
-      if (isFieldAnswered(field)) {
-        onFieldCommit(field, field.value);
+  const advance = useCallback(async () => {
+    if (!requiredFieldsComplete || isSyncing) return;
+    const answered =
+      currentStep.kind === 'review' ? [] : stepFields.filter(isFieldAnswered);
+    if (onCommitStep) {
+      await onCommitStep(answered);
+    } else if (onFieldCommit) {
+      for (const field of answered) {
+        await onFieldCommit(field, field.value);
       }
     }
-  }, [currentStep.kind, onFieldCommit, stepFields]);
-
-  const advance = useCallback(() => {
-    if (!requiredFieldsComplete) return;
-    commitCurrentStepFields();
     if (isLastStep) {
       onConfirm?.(getConfirmableValues(localForm));
       return;
     }
     handleStepChange(stepIndex + 1);
-  }, [commitCurrentStepFields, handleStepChange, isLastStep, localForm, onConfirm, requiredFieldsComplete, stepIndex]);
+  }, [currentStep.kind, handleStepChange, isLastStep, isSyncing, localForm, onCommitStep, onConfirm, onFieldCommit, requiredFieldsComplete, stepFields, stepIndex]);
 
   const confirm = () => {
     if (!canSubmit(buildReviewItems(localForm))) return;
@@ -300,11 +303,15 @@ export default function FocusPanel({
     const nextForm = applyFieldValue(localForm, fieldId, value, 'user');
     if (nextForm === localForm) return;
     setLocalForm(nextForm);
+    // Recompute plan reactively if another field conditionally depends on this choice ("If other")
+    if (nextForm.fields.some((f) => f.dependsOnOtherFieldId === fieldId)) {
+      setPlan(buildPlan(nextForm, mode));
+    }
     if (onFormChange) {
       lastEmittedFormRef.current = nextForm;
       onFormChange(nextForm);
     }
-    // Live-sync field to the webpage as the user enters/selects data so the page flows & updates live!
+    // Live-sync choice fields immediately so dynamic pages reveal conditional fields or dependent dropdowns!
     const updatedField = nextForm.fields.find((f) => f.id === fieldId);
     if (
       updatedField &&
@@ -314,7 +321,7 @@ export default function FocusPanel({
         updatedField.inputType === 'checkbox' ||
         updatedField.inputType === 'multiselect')
     ) {
-      onFieldCommit(updatedField, value);
+      void onFieldCommit(updatedField, value);
     }
   };
 
@@ -518,7 +525,11 @@ export default function FocusPanel({
                 onFocus={() => setFocusedFieldId(field.id)}
                 onRefreshOptions={onRefreshOptions}
                 onChange={(value) => updateField(field.id, value)}
-                onEnter={index === stepFields.length - 1 && requiredFieldsComplete ? advance : undefined}
+                onEnter={
+                  index === stepFields.length - 1 && requiredFieldsComplete && !isSyncing
+                    ? () => void advance()
+                    : undefined
+                }
               />
             ))}
           </div>
@@ -530,8 +541,8 @@ export default function FocusPanel({
         <button
           type="button"
           onClick={() => handleStepChange(stepIndex - 1)}
-          disabled={stepIndex === 0}
-          className="rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#475569] transition hover:bg-[#F8F9FC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40 disabled:cursor-not-allowed disabled:opacity-45"
+          disabled={stepIndex === 0 || isSyncing}
+          className="rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#475569] transition hover:bg-[#F8F9FC] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40 disabled:cursor-not-allowed disabled:opacity-45"
         >
           Back
         </button>
@@ -539,18 +550,18 @@ export default function FocusPanel({
           <button
             type="button"
             onClick={() => handleStepChange(stepIndex + 1)}
-            disabled={!canSkip || isLastStep}
-            className="rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#475569] transition hover:bg-[#F8F9FC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40 disabled:cursor-not-allowed disabled:opacity-45"
+            disabled={!canSkip || isLastStep || isSyncing}
+            className="rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#475569] transition hover:bg-[#F8F9FC] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40 disabled:cursor-not-allowed disabled:opacity-45"
           >
             Skip
           </button>
           <button
             type="button"
-            onClick={advance}
-            disabled={!requiredFieldsComplete}
-            className="pp-cta-gradient rounded-xl px-4 py-2 text-xs font-bold text-white shadow-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/50 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+            onClick={() => void advance()}
+            disabled={!requiredFieldsComplete || isSyncing}
+            className="pp-cta-gradient rounded-xl px-4 py-2 text-xs font-bold text-white shadow-sm transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/50 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            Next
+            {isSyncing ? 'Loading changes…' : 'Next'}
           </button>
         </div>
       </nav>}
