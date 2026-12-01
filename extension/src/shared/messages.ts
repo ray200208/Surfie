@@ -3,7 +3,10 @@ import type {
   FillFieldsResult,
   HighlightTarget,
   PageContext,
+  PageSectionItem,
   PageSnapshot,
+  ParkingMediaType,
+  PendingParkingCapture,
   VisibleDomElement,
   WorkflowStep,
 } from './types';
@@ -24,6 +27,8 @@ export type PandaMessage =
   | { type: 'HIGHLIGHT_ELEMENT'; payload: HighlightTarget }
   | { type: 'CLEAR_HIGHLIGHTS' }
   | { type: 'EXTRACT_VISIBLE_DOM' }
+  | { type: 'EXTRACT_PAGE_SECTIONS' }
+  | { type: 'CAPTURE_PARKING_CONTEXT' }
   | { type: 'FILL_SAFE_FIELDS'; payload: { fields: FillFieldInstruction[] } }
   | { type: 'START_RECORDING' }
   | { type: 'STOP_RECORDING' }
@@ -31,6 +36,7 @@ export type PandaMessage =
   | { type: 'CAPTURE_SNAPSHOT' }
   | { type: 'RESTORE_SNAPSHOT'; payload: { snapshot: PageSnapshot } }
   | { type: 'ACTIVE_TAB_UPDATED'; payload: { tabId: number; url: string; title: string } }
+  | { type: 'PARKING_CAPTURE_READY'; payload: PendingParkingCapture }
   | { type: 'SCHEDULE_TRIGGERED'; payload: { workflowId: string; workflowName: string } }
   | {
       type: 'SCHEDULE_PROGRESS';
@@ -49,6 +55,15 @@ export interface PandaResponseMap {
   HIGHLIGHT_ELEMENT: { ok: boolean; matchedSelector?: string; error?: string };
   CLEAR_HIGHLIGHTS: { ok: boolean };
   EXTRACT_VISIBLE_DOM: { elements: VisibleDomElement[]; url: string };
+  EXTRACT_PAGE_SECTIONS: { sections: PageSectionItem[]; url: string; title: string };
+  CAPTURE_PARKING_CONTEXT: {
+    url: string;
+    title: string;
+    selectionText: string;
+    timestampSec: number | null;
+    selector: string;
+    mediaTypeHint: ParkingMediaType | null;
+  };
   FILL_SAFE_FIELDS: FillFieldsResult;
   START_RECORDING: { ok: boolean; recording: boolean };
   STOP_RECORDING: { ok: boolean; steps: WorkflowStep[] };

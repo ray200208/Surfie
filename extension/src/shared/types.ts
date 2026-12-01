@@ -39,6 +39,71 @@ export interface HighlightTarget {
   selector: string;
   message: string;
   variant: 'spotlight' | 'warning' | 'success';
+  textFallback?: string;
+}
+
+export interface PageSectionItem {
+  id: string;
+  tag: string;
+  role?: string;
+  label: string;
+  snippet: string;
+  selector: string;
+  isInViewport: boolean;
+}
+
+export type ParkingCategory =
+  | 'Shopping & Gifts'
+  | 'Watch & Listen'
+  | 'Read & Research'
+  | 'Code & Tools'
+  | 'Ideas & Inspiration'
+  | 'Tasks & Deadlines'
+  | 'Misc';
+
+export type ParkingMediaType =
+  | 'selection'
+  | 'link'
+  | 'image'
+  | 'video'
+  | 'audio'
+  | 'page';
+
+export interface PendingParkingCapture {
+  url: string;
+  pageTitle: string;
+  mediaType: ParkingMediaType;
+  selectionText?: string;
+  linkUrl?: string;
+  srcUrl?: string;
+  timestampSec?: number | null;
+  selector?: string;
+  capturedAt: number;
+}
+
+export interface ParkedReminder {
+  detected: boolean;
+  dueIso: string | null;
+  label: string | null;
+}
+
+export interface ParkedItem {
+  id: string;
+  url: string;
+  pageTitle: string;
+  mediaType: ParkingMediaType;
+  capturedContent: string;
+  contextTranscript: string;
+  selectionText?: string;
+  linkUrl?: string;
+  srcUrl?: string;
+  timestampSec?: number | null;
+  selector?: string;
+  category: ParkingCategory;
+  cleanTitle: string;
+  tags: string[];
+  reminder: ParkedReminder;
+  createdAt: number;
 }
 
 export interface WorkflowStep {
