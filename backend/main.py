@@ -20,6 +20,8 @@ from schemas import (
     ClarifyResponse,
     DiscoverRequest,
     DiscoverResponse,
+    FormClassifyRequest,
+    FormClassifyResponse,
     NormalizedOption,
     RecommendedDecision,
     TtsRequest,
@@ -100,6 +102,28 @@ def text_to_speech(req: TtsRequest) -> Response:
         return Response(content=audio_bytes, media_type="audio/mpeg")
     except elevenlabs_service.ElevenLabsUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/forms/classify", response_model=FormClassifyResponse)
+def classify_forms(req: FormClassifyRequest) -> FormClassifyResponse:
+    if not gemini_service.is_gemini_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="GEMINI_API_KEY not configured on backend; local rules active.",
+        )
+    started = time.perf_counter()
+    try:
+        res = gemini_service.classify_form_fields(req)
+        elapsed = time.perf_counter() - started
+        print(
+            f"[PandaPilot] /api/forms/classify ok ({len(req.fields)} fields) in {elapsed:.2f}s (model={res.powered_by})",
+            flush=True,
+        )
+        return res
+    except Exception as exc:
+        elapsed = time.perf_counter() - started
+        print(f"[PandaPilot] /api/forms/classify failed in {elapsed:.2f}s: {exc}", flush=True)
+        raise HTTPException(status_code=502, detail=f"Gemini form classify error: {exc}") from exc
 
 
 @app.post("/api/compare/clarify", response_model=ClarifyResponse)

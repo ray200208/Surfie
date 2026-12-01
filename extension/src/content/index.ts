@@ -13,6 +13,7 @@ import { clearHighlights, highlightElement } from './shadowOverlay';
 import './focusSpotlight';
 import './focusScan';
 import './focusFill';
+import './focusObserver';
 
 function detectDomainType(url: string): DomainType {
   const lower = url.toLowerCase();

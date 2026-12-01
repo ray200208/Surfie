@@ -5,6 +5,7 @@ import {
   CARD_GROUP_MIN_FIELDS,
   SHORT_FORM_MAX_FIELDS,
 } from './constants';
+import { matchOptionByValueOrLabel } from './optionMatch';
 import type {
   FocusField,
   FocusForm,
@@ -34,16 +35,21 @@ function isUnanswered(field: FocusField): boolean {
 }
 
 function findOption(field: FocusField, value: string) {
-  const normalizedValue = value.trim().toLowerCase();
-  return field.options?.find(
-    (option) =>
-      option.value.trim().toLowerCase() === normalizedValue ||
-      option.label.trim().toLowerCase() === normalizedValue
-  );
+  return matchOptionByValueOrLabel(field.options, value);
 }
 
 export function chooseMode(form: FocusForm): FocusMode {
   return form.fields.length <= SHORT_FORM_MAX_FIELDS ? 'spotlight-only' : 'cards';
+}
+
+function resolveNamePartValue(fullName: string, part?: FocusField['namePart']): string {
+  const words = fullName.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return '';
+  if (!part || part === 'full') return words.join(' ');
+  if (part === 'first') return words[0];
+  if (part === 'last') return words.length >= 2 ? words[words.length - 1] : '';
+  if (part === 'middle') return words.length >= 3 ? words.slice(1, -1).join(' ') : '';
+  return words.join(' ');
 }
 
 export function autoFillFromVault(form: FocusForm, persona: PersonaProfile): FocusForm {
@@ -52,8 +58,11 @@ export function autoFillFromVault(form: FocusForm, persona: PersonaProfile): Foc
     if (!field.vaultKey || !(field.confidence >= AUTO_FILL_MIN_CONFIDENCE)) return field;
     if (field.consent) return field;
 
-    const value = persona[field.vaultKey];
-    if (typeof value !== 'string' || isEmpty(value)) return field;
+    const rawValue = persona[field.vaultKey];
+    if (typeof rawValue !== 'string' || isEmpty(rawValue)) return field;
+    const value =
+      field.vaultKey === 'fullName' ? resolveNamePartValue(rawValue, field.namePart) : rawValue;
+    if (isEmpty(value)) return field;
 
     let fillValue = value;
     if (field.inputType === 'select' && field.options?.length) {
@@ -90,23 +99,58 @@ interface GroupChunk {
   fieldIds: string[];
 }
 
-function chunkGroup(title: string, fieldIds: string[]): GroupChunk[] {
-  if (fieldIds.length <= CARD_GROUP_MAX_FIELDS) return [{ title, fieldIds }];
-
-  const chunkCount = Math.ceil(fieldIds.length / CARD_GROUP_MAX_FIELDS);
-  const chunks: GroupChunk[] = [];
-  for (let offset = 0; offset < fieldIds.length; offset += CARD_GROUP_MAX_FIELDS) {
-    const chunkNumber = chunks.length + 1;
-    chunks.push({
-      title: `${title} (${chunkNumber} of ${chunkCount})`,
-      fieldIds: fieldIds.slice(offset, offset + CARD_GROUP_MAX_FIELDS),
-    });
+function isCoupledField(field: FocusField | undefined, prevField: FocusField | undefined): boolean {
+  if (!field || !prevField) return false;
+  if (/\(confirm again\)|\(if other \/ specify\)/i.test(field.label)) return true;
+  if (
+    (field.namePart === 'middle' || field.namePart === 'last') &&
+    (prevField.namePart === 'first' || prevField.namePart === 'middle')
+  ) {
+    return true;
   }
-  return chunks;
+  const cur = field.label.toLowerCase();
+  const prev = prevField.label.toLowerCase();
+  return (
+    /(district|city|town|pin|postal|zip)/.test(cur) &&
+    /(country|state|district|city)/.test(prev)
+  );
 }
 
-function mergeTitles(first: string, second: string): string {
-  return `${first} and ${second}`;
+function chunkGroup(
+  title: string,
+  fieldIds: string[],
+  fieldsById: Map<string, FocusField>
+): GroupChunk[] {
+  if (fieldIds.length <= CARD_GROUP_MAX_FIELDS) return [{ title, fieldIds }];
+
+  const rawChunks: string[][] = [];
+  let offset = 0;
+  while (offset < fieldIds.length) {
+    let end = Math.min(offset + CARD_GROUP_MAX_FIELDS, fieldIds.length);
+    // Avoid splitting right before a coupled field (Confirm, If Other, State -> District/City)
+    if (
+      end < fieldIds.length &&
+      end - offset >= 2 &&
+      isCoupledField(fieldsById.get(fieldIds[end]), fieldsById.get(fieldIds[end - 1]))
+    ) {
+      end -= 1;
+    }
+    rawChunks.push(fieldIds.slice(offset, end));
+    offset = end;
+  }
+
+  return rawChunks.map((ids, idx) => ({
+    title: rawChunks.length === 1 ? title : `${title} (${idx + 1} of ${rawChunks.length})`,
+    fieldIds: ids,
+  }));
+}
+
+function isGenericGroupTitle(title: string): boolean {
+  return /^(additional details|other|form|details)$/i.test(title.trim());
+}
+
+function isConsentGroupTitle(title: string): boolean {
+  return /consent|declaration|terms/i.test(title);
 }
 
 function combineSmallGroups(steps: GroupChunk[]): GroupChunk[] {
@@ -117,24 +161,35 @@ function combineSmallGroups(steps: GroupChunk[]): GroupChunk[] {
     const current = steps[index];
     const next = steps[index + 1];
 
+    // Only merge a 1-field generic/orphan card into an adjacent non-consent card;
+    // keep distinct named sections clean instead of mashing unrelated titles together!
     if (
       current.fieldIds.length < CARD_GROUP_MIN_FIELDS &&
+      isGenericGroupTitle(current.title) &&
       next &&
+      !isConsentGroupTitle(next.title) &&
       current.fieldIds.length + next.fieldIds.length <= CARD_GROUP_MAX_FIELDS
     ) {
       combined.push({
-        title: mergeTitles(current.title, next.title),
+        title: next.title,
         fieldIds: [...current.fieldIds, ...next.fieldIds],
       });
       index += 2;
       continue;
     }
 
-    if (current.fieldIds.length < CARD_GROUP_MIN_FIELDS && !next && combined.length > 0) {
+    if (
+      current.fieldIds.length < CARD_GROUP_MIN_FIELDS &&
+      isGenericGroupTitle(current.title) &&
+      combined.length > 0
+    ) {
       const previous = combined[combined.length - 1];
-      if (previous.fieldIds.length + current.fieldIds.length <= CARD_GROUP_MAX_FIELDS) {
+      if (
+        !isConsentGroupTitle(previous.title) &&
+        previous.fieldIds.length + current.fieldIds.length <= CARD_GROUP_MAX_FIELDS
+      ) {
         combined[combined.length - 1] = {
-          title: mergeTitles(previous.title, current.title),
+          title: previous.title,
           fieldIds: [...previous.fieldIds, ...current.fieldIds],
         };
         index += 1;
@@ -154,7 +209,7 @@ function buildCardSteps(form: FocusForm, gapFieldIds: Set<string>): FocusStep[] 
   const groupSteps = form.groups.flatMap((group) => {
     const gapIds = group.fieldIds.filter((id) => gapFieldIds.has(id) && fieldsById.has(id));
     if (gapIds.length === 0) return [];
-    return chunkGroup(group.title, gapIds);
+    return chunkGroup(group.title, gapIds, fieldsById);
   });
 
   return combineSmallGroups(groupSteps).map((group) => ({
