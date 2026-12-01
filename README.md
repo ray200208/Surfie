@@ -1,4 +1,4 @@
-# Surfie — Zero-Trust Chrome MV3 Co-Pilot
+# Surfie —Chrome MV3 Co-Pilot
 
 > Built by **Team PandaPilot** (SSN College of Engineering • Team ID: `e17b46ca`) for **wHACKiest 2026 — Track 2: Beyond the Browser**.
 
