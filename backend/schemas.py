@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 CompareCategory = Literal["product", "service", "travel", "general"]
 BillingCycle = Literal["one_time", "monthly", "quarterly", "annual"]
@@ -171,13 +171,13 @@ class AnalyzeResponse(BaseModel):
 
 class TtsRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=1200)
-    language: Literal["en", "hi", "ta", "te"] | None = None
+    language: Literal["en", "hi", "ta", "te", "kn"] | None = None
 
 
 class SttRequest(BaseModel):
     audio_base64: str = Field(..., min_length=16)
     mime_type: str = Field(default="audio/webm", max_length=80)
-    language: Literal["en", "hi", "ta", "te"] | None = None
+    language: Literal["en", "hi", "ta", "te", "kn"] | None = None
 
 
 class SttResponse(BaseModel):
@@ -187,7 +187,7 @@ class SttResponse(BaseModel):
 
 
 FormVaultKey = Literal["fullName", "email", "phone", "institution", "usn", "none"]
-FormLanguageCode = Literal["EN", "HI", "TA", "TE"]
+FormLanguageCode = Literal["EN", "HI", "TA", "TE", "KN"]
 
 
 class FormFieldMetadataInput(BaseModel):
@@ -219,4 +219,73 @@ class FormFieldClassification(BaseModel):
 
 class FormClassifyResponse(BaseModel):
     results: list[FormFieldClassification]
+    powered_by: str = "FastAPI + Gemini Flash"
+
+
+class PageSectionInput(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    id: str = Field(..., min_length=1, max_length=60)
+    tag: str = Field(default="div", max_length=40)
+    role: str | None = Field(default=None, max_length=40)
+    label: str = Field(default="", max_length=160)
+    snippet: str = Field(default="", max_length=240)
+    selector: str = Field(..., min_length=1, max_length=240)
+    isInViewport: bool = False
+
+
+class ExploreNavigateRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    query: str = Field(..., min_length=1, max_length=300)
+    url: str = Field(default="", max_length=1000)
+    pageTitle: str = Field(default="", max_length=200)
+    sections: list[PageSectionInput] = Field(..., min_length=1, max_length=80)
+
+
+class ExploreNavigateMatch(BaseModel):
+    selector: str = Field(..., min_length=1, max_length=240)
+    label: str = Field(default="", max_length=140)
+    reason: str = Field(default="", max_length=200)
+    confidence: float = Field(default=0.7, ge=0.0, le=1.0)
+
+
+class ExploreNavigateResponse(BaseModel):
+    matches: list[ExploreNavigateMatch]
+    powered_by: str = "FastAPI + Gemini Flash"
+
+
+ParkingCategory = Literal[
+    "Shopping & Gifts",
+    "Watch & Listen",
+    "Read & Research",
+    "Code & Tools",
+    "Ideas & Inspiration",
+    "Tasks & Deadlines",
+    "Misc",
+]
+
+
+class ParkingReminder(BaseModel):
+    detected: bool = False
+    dueIso: str | None = None
+    label: str | None = None
+
+
+class ParkingCategorizeRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    pageTitle: str = Field(default="", max_length=240)
+    url: str = Field(default="", max_length=1200)
+    mediaType: Literal["selection", "link", "image", "video", "audio", "page"] = "page"
+    capturedContent: str = Field(default="", max_length=1200)
+    contextTranscript: str = Field(default="", max_length=800)
+    currentIsoDate: str = Field(default="", max_length=40)
+
+
+class ParkingCategorizeResponse(BaseModel):
+    category: ParkingCategory = "Misc"
+    cleanTitle: str = Field(default="", max_length=140)
+    tags: list[str] = Field(default_factory=list, max_length=3)
+    reminder: ParkingReminder = Field(default_factory=ParkingReminder)
     powered_by: str = "FastAPI + Gemini Flash"

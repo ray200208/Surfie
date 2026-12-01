@@ -20,7 +20,7 @@ DEFAULT_STT_MODEL = "scribe_v2"
 ELEVENLABS_TTS_URL = "https://api.elevenlabs.io/v1/text-to-speech"
 ELEVENLABS_STT_URL = "https://api.elevenlabs.io/v1/speech-to-text"
 ELEVENLABS_VOICES_URL = "https://api.elevenlabs.io/v1/voices"
-SUPPORTED_LANGUAGES = {"en", "hi", "ta", "te"}
+SUPPORTED_LANGUAGES = {"en", "hi", "ta", "te", "kn"}
 MAX_TTS_CHARS = 800
 MAX_STT_AUDIO_BYTES = 10 * 1024 * 1024  # 10 MB
 
@@ -62,7 +62,7 @@ def _dedupe(items: list[str]) -> list[str]:
 
 def _tts_model_chain(lang: str | None) -> list[str]:
     configured = (os.getenv("ELEVENLABS_TTS_MODEL") or "").strip()
-    if lang == "te":
+    if lang in {"te", "kn"}:
         defaults = [TELUGU_TTS_MODEL, "eleven_flash_v2_5", DEFAULT_TTS_MODEL]
     else:
         defaults = [DEFAULT_TTS_MODEL, TELUGU_TTS_MODEL, "eleven_flash_v2_5"]

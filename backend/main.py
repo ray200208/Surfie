@@ -20,9 +20,13 @@ from schemas import (
     ClarifyResponse,
     DiscoverRequest,
     DiscoverResponse,
+    ExploreNavigateRequest,
+    ExploreNavigateResponse,
     FormClassifyRequest,
     FormClassifyResponse,
     NormalizedOption,
+    ParkingCategorizeRequest,
+    ParkingCategorizeResponse,
     RecommendedDecision,
     SttRequest,
     SttResponse,
@@ -134,8 +138,7 @@ def speech_to_text(req: SttRequest) -> SttResponse:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
-@app.post("/api/forms/classify", response_model=FormClassifyResponse)
-def classify_forms(req: FormClassifyRequest) -> FormClassifyResponse:
+def _run_form_mapping(req: FormClassifyRequest, route_name: str) -> FormClassifyResponse:
     if not gemini_service.is_gemini_configured():
         raise HTTPException(
             status_code=503,
@@ -146,14 +149,62 @@ def classify_forms(req: FormClassifyRequest) -> FormClassifyResponse:
         res = gemini_service.classify_form_fields(req)
         elapsed = time.perf_counter() - started
         print(
-            f"[PandaPilot] /api/forms/classify ok ({len(req.fields)} fields) in {elapsed:.2f}s (model={res.powered_by})",
+            f"[PandaPilot] {route_name} ok ({len(req.fields)} fields) in {elapsed:.2f}s (model={res.powered_by})",
             flush=True,
         )
         return res
     except Exception as exc:
         elapsed = time.perf_counter() - started
-        print(f"[PandaPilot] /api/forms/classify failed in {elapsed:.2f}s: {exc}", flush=True)
-        raise HTTPException(status_code=502, detail=f"Gemini form classify error: {exc}") from exc
+        print(f"[PandaPilot] {route_name} failed in {elapsed:.2f}s: {exc}", flush=True)
+        raise HTTPException(status_code=502, detail=f"Gemini form mapping error: {exc}") from exc
+
+
+@app.post("/api/forms/map", response_model=FormClassifyResponse)
+def map_forms(req: FormClassifyRequest) -> FormClassifyResponse:
+    return _run_form_mapping(req, "/api/forms/map")
+
+
+@app.post("/api/forms/classify", response_model=FormClassifyResponse)
+def classify_forms(req: FormClassifyRequest) -> FormClassifyResponse:
+    return _run_form_mapping(req, "/api/forms/classify")
+
+
+@app.post("/api/explore/navigate", response_model=ExploreNavigateResponse)
+def explore_navigate(req: ExploreNavigateRequest) -> ExploreNavigateResponse:
+    if not gemini_service.is_gemini_configured():
+        return gemini_service.fallback_navigate_page_sections(req)
+    started = time.perf_counter()
+    try:
+        res = gemini_service.navigate_page_sections(req)
+        elapsed = time.perf_counter() - started
+        print(
+            f"[PandaPilot] /api/explore/navigate ok ({len(res.matches)} matches) in {elapsed:.2f}s (model={res.powered_by})",
+            flush=True,
+        )
+        return res
+    except Exception as exc:
+        elapsed = time.perf_counter() - started
+        print(f"[PandaPilot] /api/explore/navigate fallback in {elapsed:.2f}s: {exc}", flush=True)
+        return gemini_service.fallback_navigate_page_sections(req)
+
+
+@app.post("/api/parking/categorize", response_model=ParkingCategorizeResponse)
+def categorize_parking(req: ParkingCategorizeRequest) -> ParkingCategorizeResponse:
+    if not gemini_service.is_gemini_configured():
+        return gemini_service.fallback_categorize_parking_item(req)
+    started = time.perf_counter()
+    try:
+        res = gemini_service.categorize_parking_item(req)
+        elapsed = time.perf_counter() - started
+        print(
+            f"[PandaPilot] /api/parking/categorize ok ({res.category}) in {elapsed:.2f}s (model={res.powered_by})",
+            flush=True,
+        )
+        return res
+    except Exception as exc:
+        elapsed = time.perf_counter() - started
+        print(f"[PandaPilot] /api/parking/categorize fallback in {elapsed:.2f}s: {exc}", flush=True)
+        return gemini_service.fallback_categorize_parking_item(req)
 
 
 @app.post("/api/compare/clarify", response_model=ClarifyResponse)
