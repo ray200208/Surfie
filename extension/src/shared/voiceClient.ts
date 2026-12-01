@@ -1,6 +1,6 @@
 import type { LanguageCode } from './types';
 
-export type ApiLanguageCode = 'en' | 'hi' | 'ta' | 'te';
+export type ApiLanguageCode = 'en' | 'hi' | 'ta' | 'kn' | 'te';
 
 export interface LanguageMeta {
   code: LanguageCode;
@@ -36,6 +36,14 @@ export const LANGUAGE_META: Record<LanguageCode, LanguageMeta> = {
     browserLocale: 'ta-IN',
     placeholder: 'தமிழில் பேசவும் அல்லது தட்டச்சு செய்யவும்…',
   },
+  KN: {
+    code: 'KN',
+    shortLabel: 'ಕ',
+    name: 'Kannada',
+    apiCode: 'kn',
+    browserLocale: 'kn-IN',
+    placeholder: 'ಕನ್ನಡದಲ್ಲಿ ಮಾತನಾಡಿ ಅಥವಾ ಟೈಪ್ ಮಾಡಿ…',
+  },
   TE: {
     code: 'TE',
     shortLabel: 'తె',
@@ -46,12 +54,13 @@ export const LANGUAGE_META: Record<LanguageCode, LanguageMeta> = {
   },
 };
 
-export const LANGUAGE_ORDER: LanguageCode[] = ['EN', 'HI', 'TA', 'TE'];
+export const LANGUAGE_ORDER: LanguageCode[] = ['EN', 'HI', 'TA', 'KN', 'TE'];
 
 export const VOICE_SAMPLE_TEXT: Record<LanguageCode, string> = {
   EN: 'Hi! Surfie multilingual voice is ready to help.',
   HI: 'नमस्ते! सर्फी आपकी मदद करने के लिए तैयार है।',
   TA: 'வணக்கம்! சர்ஃபி உங்களுக்கு உதவத் தயாராக உள்ளது.',
+  KN: 'ನಮಸ್ಕಾರ! ಸರ್ಫಿ ನಿಮಗೆ ಸಹಾಯ ಮಾಡಲು ಸಿದ್ಧವಾಗಿದೆ.',
   TE: 'నమస్కారం! సర్ఫీ మీకు సహాయం చేయడానికి సిద్ధంగా ఉంది.',
 };
 

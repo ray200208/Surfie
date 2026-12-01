@@ -1,3 +1,4 @@
+import { isHashedOrOpaqueIdentifier } from './fieldSafety';
 import type { ScannedField } from './scanMessages';
 import { FOCUS_VAULT_KEYS, type FocusVaultKey, type NamePart } from './types';
 
@@ -11,7 +12,6 @@ export interface RuleMatchResult {
 
 const VALID_VAULT_KEY_SET = new Set<string>(FOCUS_VAULT_KEYS);
 
-const JUNK_LABEL_PATTERN = /^(form[\s_-]*field|form[\s_-]*input|input[\s_-]*\d*|field[\s_-]*\d*|entry\.\d+|[a-f0-9]{8,}|[a-z0-9_-]{18,})$/i;
 const NON_LATIN_SCRIPT_PATTERN = /[\u0900-\u097F\u0B80-\u0BFF\u0980-\u09FF\u0A00-\u0A7F\u0C00-\u0C7F\u0C80-\u0CFF\u0D00-\u0D7F]/;
 
 /**
@@ -100,7 +100,10 @@ export function isValidVaultKey(value: unknown): value is FocusVaultKey {
 export function looksLikeJunkLabel(label: string): boolean {
   const trimmed = label.trim();
   if (!trimmed) return true;
-  return JUNK_LABEL_PATTERN.test(trimmed);
+  if (/^(form[\s_-]*field|form[\s_-]*input|input[\s_-]*\d*|field[\s_-]*\d*)$/i.test(trimmed)) {
+    return true;
+  }
+  return isHashedOrOpaqueIdentifier(trimmed);
 }
 
 export function isNonEnglishText(text: string): boolean {

@@ -4,7 +4,7 @@ import type {
   VisibleDomElement,
 } from '../../../shared/types';
 
-export type FocusFieldSource = 'vault' | 'voice' | 'inferred' | 'user';
+export type FocusFieldSource = 'vault' | 'saved' | 'voice' | 'inferred' | 'user';
 
 export type FocusFieldInputType =
   | 'text'
@@ -53,6 +53,9 @@ export interface FocusField {
   needsUserAttention?: boolean;
   /** When set, this "If other / specify" text box is only shown if the referenced choice field picked "Other". */
   dependsOnOtherFieldId?: string;
+  suggestedVaultKey?: FocusVaultKey;
+  learnedCustomKey?: string;
+  customWidget?: boolean;
 }
 
 export interface FocusGroup {

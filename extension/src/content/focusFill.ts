@@ -63,7 +63,7 @@ function isToggleChecked(el: Element): boolean {
 }
 
 function toggleValue(el: Element): string {
-  if (isInput(el)) return el.value;
+  if (isInput(el)) return el.hasAttribute('value') ? el.value : (labelFor(el) || el.value);
   return el.getAttribute('data-value') ?? el.getAttribute('value') ?? el.textContent?.trim() ?? '';
 }
 
@@ -180,7 +180,12 @@ function isOtpRowMember(el: Element): boolean {
   return run.includes(el) && run.length >= 4 && run.length <= 8;
 }
 
-function dispatch(el: Element, eventName: 'input' | 'change'): void {
+function dispatch(el: Element, eventName: 'input' | 'change' | 'blur' | 'focusout'): void {
+  if (eventName === 'blur' || eventName === 'focusout') {
+    const FocusCtor = el.ownerDocument.defaultView?.FocusEvent ?? FocusEvent;
+    el.dispatchEvent(new FocusCtor(eventName, { bubbles: eventName === 'focusout' }));
+    return;
+  }
   const EventConstructor = el.ownerDocument.defaultView?.Event ?? Event;
   el.dispatchEvent(new EventConstructor(eventName, { bubbles: true }));
 }
@@ -236,6 +241,75 @@ function formatDateForTargetInput(el: HTMLInputElement | HTMLTextAreaElement, ra
   return `${dd}/${mm}/${yyyy}`;
 }
 
+function findCustomAriaOption(trigger: HTMLElement, desiredValue: string): HTMLElement | undefined {
+  const searchContainers: Element[] = [trigger];
+  const ownedIds = (
+    trigger.getAttribute('aria-controls') ||
+    trigger.getAttribute('aria-owns') ||
+    ''
+  )
+    .split(/\s+/)
+    .filter(Boolean);
+
+  const rootNode = trigger.getRootNode();
+  const queryRoot =
+    rootNode instanceof Document || rootNode instanceof ShadowRoot ? rootNode : document;
+
+  for (const id of ownedIds) {
+    try {
+      const target = queryRoot.querySelector(`#${CSS.escape(id)}`) ?? document.getElementById(id);
+      if (target) searchContainers.push(target);
+    } catch {
+      // Ignore invalid IDs.
+    }
+  }
+
+  const collectOptions = (allowGlobalFallback: boolean): { value: string; label: string; el: HTMLElement }[] => {
+    const rawOptions: Element[] = [];
+    for (const container of searchContainers) {
+      rawOptions.push(...Array.from(container.querySelectorAll('[role="option"]')));
+    }
+    if (allowGlobalFallback && rawOptions.length === 0) {
+      rawOptions.push(...queryAcrossRoots('[role="option"]'));
+    }
+    return Array.from(new Set(rawOptions))
+      .filter((opt): opt is HTMLElement => opt instanceof HTMLElement && !isElementHidden(opt))
+      .map((opt) => {
+        const label = opt.textContent?.trim() ?? '';
+        const value = opt.getAttribute('data-value') ?? opt.getAttribute('value') ?? label;
+        return { value, label: label || value, el: opt };
+      })
+      .filter((entry) => entry.label !== '' || entry.value !== '');
+  };
+
+  let candidates = collectOptions(false);
+  if (candidates.length === 0) {
+    trigger.focus();
+    trigger.click();
+    candidates = collectOptions(true);
+  }
+  return matchOptionByValueOrLabel(candidates, desiredValue)?.el;
+}
+
+function setNativeSelectValue(select: HTMLSelectElement, desiredValues: Set<string>): void {
+  select.focus();
+  if (!select.multiple && desiredValues.size === 1) {
+    const singleValue = Array.from(desiredValues)[0];
+    const SelectProto = select.ownerDocument.defaultView?.HTMLSelectElement?.prototype ?? HTMLSelectElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(SelectProto, 'value')?.set;
+    if (setter) setter.call(select, singleValue);
+    else select.value = singleValue;
+  }
+  for (const option of Array.from(select.options)) {
+    option.selected = desiredValues.has(option.value);
+  }
+  dispatch(select, 'input');
+  dispatch(select, 'change');
+  dispatch(select, 'blur');
+  dispatch(select, 'focusout');
+  select.blur();
+}
+
 function setNativeValue(el: HTMLInputElement | HTMLTextAreaElement, value: string): void {
   el.focus();
   const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')?.set;
@@ -243,6 +317,8 @@ function setNativeValue(el: HTMLInputElement | HTMLTextAreaElement, value: strin
   else el.value = value;
   dispatch(el, 'input');
   dispatch(el, 'change');
+  dispatch(el, 'blur');
+  dispatch(el, 'focusout');
   el.blur();
 }
 
@@ -308,7 +384,11 @@ function fillItem(item: FocusFillItem): string | { selector: string; reason: str
     }
     if (currentValue !== targetValue) setNativeValue(control, targetValue);
     // Read-back verification: ensure frameworks/masks actually kept the value.
-    if (normalize(control.value) !== normalize(targetValue) && control.value === '') {
+    if (
+      currentValue !== targetValue &&
+      normalize(control.value) !== normalize(targetValue) &&
+      (control.value === '' || control.value === currentValue)
+    ) {
       return { selector: item.selector, reason: 'value did not stick — please fill manually' };
     }
     return item.selector;
@@ -318,12 +398,35 @@ function fillItem(item: FocusFillItem): string | { selector: string; reason: str
     const control = controls.find(isSelect);
     if (!control) {
       const optionSelector = item.optionSelectors?.[item.value];
-      const customOption = optionSelector
-        ? queryAcrossRoots(optionSelector).find((el): el is HTMLElement => el instanceof HTMLElement)
+      const directCustomOption = optionSelector
+        ? queryAcrossRoots(optionSelector).find(
+          (el): el is HTMLElement => el instanceof HTMLElement && !isElementHidden(el)
+        )
         : undefined;
-      if (customOption) {
-        customOption.click();
+      if (directCustomOption) {
+        directCustomOption.click();
         return item.selector;
+      }
+      const ariaTrigger = controls.find(
+        (el): el is HTMLElement =>
+          el instanceof HTMLElement &&
+          (el.getAttribute('role')?.toLowerCase() === 'combobox' ||
+            el.getAttribute('role')?.toLowerCase() === 'listbox')
+      );
+      if (ariaTrigger) {
+        const targets = item.kind === 'multiselect' ? splitValues(item.value) : [item.value];
+        const clickedAny = targets.every((targetVal) => {
+          const opt = findCustomAriaOption(ariaTrigger, targetVal);
+          if (!opt) return false;
+          opt.click();
+          dispatch(ariaTrigger, 'input');
+          dispatch(ariaTrigger, 'change');
+          dispatch(ariaTrigger, 'blur');
+          return true;
+        });
+        if (clickedAny && targets.length > 0) {
+          return item.selector;
+        }
       }
       return { selector: item.selector, reason: 'custom dropdown — please select manually' };
     }
@@ -337,14 +440,10 @@ function fillItem(item: FocusFillItem): string | { selector: string; reason: str
       .map((option) => option.value)
       .filter((value) => value !== '');
     if (!item.allowOverwrite && selectedValues.length > 0 &&
-        (selectedValues.length !== desiredValues.size || selectedValues.some((value) => !desiredValues.has(value)))) {
+      (selectedValues.length !== desiredValues.size || selectedValues.some((value) => !desiredValues.has(value)))) {
       return { selector: item.selector, reason: 'page already has a value' };
     }
-    control.focus();
-    for (const option of Array.from(control.options)) option.selected = desiredValues.has(option.value);
-    dispatch(control, 'input');
-    dispatch(control, 'change');
-    control.blur();
+    setNativeSelectValue(control, desiredValues);
 
     // Read-back verification
     const actualSelected = new Set(Array.from(control.selectedOptions).map((option) => option.value));
@@ -404,7 +503,7 @@ function fillItem(item: FocusFillItem): string | { selector: string; reason: str
     }
     const alreadyChecked = checkboxControls.filter(isToggleChecked);
     if (!item.allowOverwrite && alreadyChecked.length > 0 &&
-        (alreadyChecked.length !== chosenTargets.size || alreadyChecked.some((el) => !chosenTargets.has(el)))) {
+      (alreadyChecked.length !== chosenTargets.size || alreadyChecked.some((el) => !chosenTargets.has(el)))) {
       return { selector: item.selector, reason: 'page already has a value' };
     }
     for (const option of checkboxControls) {

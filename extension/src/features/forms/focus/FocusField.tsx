@@ -1,14 +1,18 @@
-import type { KeyboardEvent } from 'react';
-import { RefreshCw } from 'lucide-react';
-import { parseMulti, serializeMulti } from './plan';
+import { useState, type KeyboardEvent } from 'react';
+import { BookmarkPlus, Check, RefreshCw } from 'lucide-react';
+import type { LanguageCode } from '../../../shared/types';
+import { VoiceInputButton } from '../../../sidepanel/VoiceInputButton';
+import { isSensitiveField, parseMulti, serializeMulti } from './plan';
 import type { FocusField as FocusFieldModel } from './types';
 import SourceBadge from './SourceBadge';
 
 interface FocusFieldProps {
   field: FocusFieldModel;
+  language?: LanguageCode;
   onChange: (value: string) => void;
   onFocus?: () => void;
   onRefreshOptions?: () => void;
+  onSaveCustomField?: (field: FocusFieldModel) => Promise<{ saved: boolean; key?: string; reason?: string }>;
   onEnter?: () => void;
 }
 
@@ -46,11 +50,15 @@ function RequiredMarker({ required }: { required: boolean }) {
 
 export default function FocusField({
   field,
+  language = 'EN',
   onChange,
   onFocus,
   onRefreshOptions,
+  onSaveCustomField,
   onEnter,
 }: FocusFieldProps) {
+  const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const inputId = `focus-field-${field.id}`;
   const options = field.options ?? [];
   const selectedValues = new Set(parseMulti(field.value));
@@ -235,20 +243,39 @@ export default function FocusField({
     control = (
       <div
         onClick={onFocus}
-        className="flex items-center justify-between gap-2 rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8F9FC] px-3 py-2.5 text-[11px] text-[#475569]"
+        className="space-y-2 rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8F9FC] p-2.5 text-[11px] text-[#475569]"
       >
-        <span className="font-medium">Loading options from your previous choice…</span>
-        {onRefreshOptions && (
-          <button
-            type="button"
-            onClick={() => {
-              onFocus?.();
-              onRefreshOptions();
-            }}
-            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2 py-1 text-[10px] font-bold text-[#331E6D] transition hover:bg-[#F3F0FF] cursor-pointer"
-          >
-            <RefreshCw className="h-3 w-3" /> Refresh
-          </button>
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-medium">
+            {field.customWidget
+              ? 'Custom dropdown — pick or type an option:'
+              : 'Loading options from your previous choice…'}
+          </span>
+          {onRefreshOptions && (
+            <button
+              type="button"
+              onClick={() => {
+                onFocus?.();
+                onRefreshOptions();
+              }}
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2 py-1 text-[10px] font-bold text-[#331E6D] transition hover:bg-[#F3F0FF] cursor-pointer"
+            >
+              <RefreshCw className="h-3 w-3" /> Refresh
+            </button>
+          )}
+        </div>
+        {field.customWidget && (
+          <input
+            id={inputId}
+            name={field.id}
+            type="text"
+            value={field.value}
+            placeholder="Type exact choice to select…"
+            onFocus={onFocus}
+            onChange={(event) => onChange(event.target.value)}
+            onKeyDown={(event) => handleEnter(event, onEnter)}
+            className={CONTROL_CLASS}
+          />
         )}
       </div>
     );
@@ -271,6 +298,19 @@ export default function FocusField({
   }
 
   const groupInput = (field.inputType === 'radio' || field.inputType === 'multiselect') && options.length > 0;
+  const supportsInlineVoice =
+    !isSensitiveField(field) &&
+    ['text', 'textarea', 'email', 'tel', 'number'].includes(field.inputType);
+  const canOfferCustomSave =
+    Boolean(onSaveCustomField) &&
+    !isSensitiveField(field) &&
+    !field.vaultKey &&
+    !field.learnedCustomKey &&
+    !field.consent &&
+    field.source === 'user' &&
+    field.value.trim().length > 0 &&
+    ['text', 'textarea', 'email', 'tel', 'number'].includes(field.inputType);
+
   return (
     <div className="space-y-1.5">
       {!groupInput && (
@@ -282,13 +322,37 @@ export default function FocusField({
               {field.label}<RequiredMarker required={field.required} />
             </label>
           )}
-          {field.source && <SourceBadge source={field.source} />}
+          <div className="flex items-center gap-1.5">
+            {field.source && <SourceBadge source={field.source} />}
+            {supportsInlineVoice && (
+              <VoiceInputButton
+                language={language}
+                compact
+                title={`Speak answer for ${field.label}`}
+                onStatusChange={setVoiceNotice}
+                onTranscript={(transcript) => {
+                  onFocus?.();
+                  const existing = field.value.trim();
+                  const next =
+                    field.inputType === 'textarea' && existing
+                      ? `${existing} ${transcript}`
+                      : transcript;
+                  onChange(next);
+                }}
+              />
+            )}
+          </div>
         </div>
       )}
       {!groupInput && showQuestion && (
         <p className="text-[11px] leading-snug text-[#64748B]">{field.question}</p>
       )}
       {control}
+      {voiceNotice && (
+        <p role="status" aria-live="polite" className="text-[10px] font-medium text-[#475569]">
+          {voiceNotice}
+        </p>
+      )}
       {field.inputType === 'date' && (
         <p className="text-[10px] font-medium text-[#64748B]">
           Pick a date from the calendar — formatted automatically for this website.
@@ -296,6 +360,29 @@ export default function FocusField({
       )}
       {field.consent && (
         <p className="text-[10px] font-semibold text-[#D97706]">Please review and tick this yourself.</p>
+      )}
+      {canOfferCustomSave && (
+        <div className="flex items-center justify-between gap-2 pt-0.5">
+          <button
+            type="button"
+            onClick={() => {
+              void onSaveCustomField?.(field).then((res) => {
+                setSaveNotice(res.saved ? 'Saved locally for future forms' : res.reason ?? 'Not saved');
+              });
+            }}
+            className="inline-flex items-center gap-1 rounded-lg border border-[#DDD6FE] bg-[#F5F3FF] px-2 py-1 text-[10px] font-semibold text-[#331E6D] transition hover:bg-[#EDE9FE] cursor-pointer"
+          >
+            <BookmarkPlus className="h-3 w-3" /> Save for future forms
+          </button>
+          {saveNotice && (
+            <span className="text-[10px] font-semibold text-[#D97706]">{saveNotice}</span>
+          )}
+        </div>
+      )}
+      {field.learnedCustomKey && (
+        <p className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#059669]">
+          <Check className="h-3 w-3" /> Saved locally for future forms
+        </p>
       )}
     </div>
   );

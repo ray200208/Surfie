@@ -133,6 +133,9 @@ function welcomeSpeech(userName: string, language: LanguageCode): string {
   if (language === 'TA') {
     return `வணக்கம் ${who}, இன்று நீங்கள் என்ன செய்ய விரும்புகிறீர்கள்?`;
   }
+  if (language === 'KN') {
+    return `ನಮಸ್ಕಾರ ${who}, ಇಂದು ನೀವು ಏನು ಮಾಡಲು ಬಯಸುತ್ತೀರಿ?`;
+  }
   if (language === 'TE') {
     return `నమస్కారం ${who}, ఈరోజు మీరు ఏమి చేయాలనుకుంటున్నారు?`;
   }

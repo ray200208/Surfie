@@ -7,11 +7,14 @@ import type {
   ScannedFieldKind,
   ScannedOption,
 } from '../features/forms/focus/scanMessages';
-import { getSensitiveFieldReason, isOtpInputMetadata } from '../features/forms/focus/fieldSafety';
+import {
+  getSensitiveFieldReason,
+  isHashedOrOpaqueIdentifier,
+  isOtpInputMetadata,
+} from '../features/forms/focus/fieldSafety';
 
 const MAX_FIELDS = 500;
 export const SURFIE_ID_ATTR = 'data-surfie-field-id';
-const GENERIC_OR_HASHED_NAME = /^(form_?input|input_?\d*|field_?\d*|entry\.\d+|[a-f0-9]{8,}|[a-z0-9_-]{16,})$/i;
 let globalNextTagId = 0;
 
 type ControlElement = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLElement;
@@ -255,9 +258,6 @@ function resolveLabel(el: Element, root: Document | ShadowRoot): string {
     if (ownText) return ownText;
   }
 
-  const fieldsetLegend = cleanLabelText(el.closest('fieldset')?.querySelector(':scope > legend')?.textContent);
-  if (fieldsetLegend) return fieldsetLegend;
-
   const placeholder = cleanLabelText(el.getAttribute('placeholder'));
   if (placeholder) return placeholder;
 
@@ -284,12 +284,15 @@ function resolveLabel(el: Element, root: Document | ShadowRoot): string {
   if (nearbyText) return nearbyText;
 
   const rawName = el.getAttribute('name')?.trim() ?? '';
-  if (rawName && !GENERIC_OR_HASHED_NAME.test(rawName)) return rawName;
+  if (rawName && !isHashedOrOpaqueIdentifier(rawName)) return rawName;
 
   const autocompleteHint = formatAutocompleteHint(el.getAttribute('autocomplete') ?? '');
   if (autocompleteHint) return autocompleteHint;
 
-  return rawName || 'Form field';
+  const fieldsetLegend = cleanLabelText(el.closest('fieldset')?.querySelector(':scope > legend')?.textContent);
+  if (fieldsetLegend) return fieldsetLegend;
+
+  return !isHashedOrOpaqueIdentifier(rawName) ? rawName || 'Form field' : 'Form field';
 }
 
 function precedingHeading(el: Element): string {
@@ -394,9 +397,13 @@ function findOtpRows(root: Document | ShadowRoot): Set<HTMLInputElement> {
   allInputs.forEach((input) => {
     const parent = input.parentElement;
     if (!parent) return;
-    const siblings = byParent.get(parent) ?? [];
+    const container =
+      parent.querySelectorAll('input').length === 1 && parent.parentElement
+        ? parent.parentElement
+        : parent;
+    const siblings = byParent.get(container) ?? [];
     siblings.push(input);
-    byParent.set(parent, siblings);
+    byParent.set(container, siblings);
   });
 
   for (const siblings of byParent.values()) {
@@ -530,9 +537,9 @@ function visibleOptions(el: HTMLSelectElement, root: Document | ShadowRoot): Sca
   return Array.from(el.options)
     .filter((option, index) => {
       const text = option.textContent?.trim() ?? '';
-      if (!text) return false;
+      if (!text || option.disabled) return false;
       if (option.value.trim() === '') return false;
-      if (index === 0 && (option.disabled || SELECT_PLACEHOLDER_PATTERN.test(text))) return false;
+      if (index === 0 && SELECT_PLACEHOLDER_PATTERN.test(text)) return false;
       return true;
     })
     .map((option) => ({
@@ -600,7 +607,9 @@ function ariaSelectOptions(el: Element, root: Document | ShadowRoot): ScannedOpt
   const containers: Element[] = [el];
   for (const id of ownedIds) {
     try {
-      const controlled = root.querySelector(`#${escapeCss(id)}`);
+      const controlled =
+        root.querySelector(`#${escapeCss(id)}`) ??
+        el.ownerDocument.getElementById(id);
       if (controlled) containers.push(controlled);
     } catch {
       // Ignore invalid selector.
@@ -660,7 +669,7 @@ function createCandidate(
     const role = el.getAttribute('role')?.toLowerCase() === 'radio' ? 'radio' : 'checkbox';
     const optLabel = optionLabelFor(el, root);
     const optionValue = el.getAttribute('data-value') ?? el.getAttribute('value') ?? optLabel;
-    const group = role === 'radio' ? ariaGroupInfo(el, root) : {};
+    const group = ariaGroupInfo(el, root);
     return {
       element: el,
       root,
@@ -692,7 +701,13 @@ function createCandidate(
   const options = isSelect(el)
     ? visibleOptions(el, root)
     : isInput(el) && (type === 'checkbox' || type === 'radio')
-      ? [{ value: el.value, label: optionLabelFor(el, root), selector }]
+      ? [
+          {
+            value: el.hasAttribute('value') ? el.value : optionLabelFor(el, root),
+            label: optionLabelFor(el, root),
+            selector,
+          },
+        ]
       : [];
 
   if (isSelect(el)) {
@@ -856,7 +871,7 @@ function groupCandidates(candidates: Candidate[], context: ScanContext): void {
     const selector = group.map((candidate) => candidate.selector).join(', ');
     const options = group.flatMap((candidate) => candidate.options);
     const groupPrompt = resolveGroupPromptLabel(first.element, first.root);
-    const safeName = first.name && !GENERIC_OR_HASHED_NAME.test(first.name) ? first.name : '';
+    const safeName = first.name && !isHashedOrOpaqueIdentifier(first.name) ? first.name : '';
     const firstTagId = first.element.getAttribute(SURFIE_ID_ATTR) || `focus-scan-${context.nextId++}`;
     orderedEntries.push({
       element: first.element,

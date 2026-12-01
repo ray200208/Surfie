@@ -8,7 +8,7 @@ import {
   type NanoAvailability,
 } from './aiClassifier';
 import { FOCUS_LANGUAGES } from './constants';
-import { autoFillFromVault } from './plan';
+import { autoFillFromVault, isSensitiveField } from './plan';
 import { fillConfirmedFields, fillFieldLive } from './fillConfirmed';
 import {
   applyAiUpgradesToForm,
@@ -25,13 +25,17 @@ import {
   waitForFormSettle,
 } from './observerClient';
 import { scanPage } from './scanClient';
-import type { FocusScanPageResponse, ScannedField } from './scanMessages';
+import type { ExcludedScannedField, FocusScanPageResponse, ScannedField } from './scanMessages';
 import {
   getFormsAiPreferences,
+  saveConfirmedFieldMapping,
+  saveCustomField,
   saveFormsAiPreferences,
 } from './siteMemory';
 import { clearSpotlight } from './spotlightClient';
 import { useSpotlight } from './useSpotlight';
+import ApaarHelperCard from './ApaarHelperCard';
+import { isApaarExcludedField } from './fieldSafety';
 import FocusPanel from './FocusPanel';
 import type { FocusField, FocusForm } from './types';
 
@@ -59,6 +63,7 @@ export default function FocusEntry({
   const [fillingPersona, setFillingPersona] = useState(activePersona);
   const [view, setView] = useState<'entry' | 'focus' | 'done'>('entry');
   const [activeForm, setActiveForm] = useState<FocusForm | null>(null);
+  const [excludedFields, setExcludedFields] = useState<ExcludedScannedField[]>([]);
   const [activePageUrl, setActivePageUrl] = useState<string | undefined>(undefined);
   const [deltaNotice, setDeltaNotice] = useState<string | null>(null);
   const [jumpToFieldId, setJumpToFieldId] = useState<string | null>(null);
@@ -180,15 +185,30 @@ export default function FocusEntry({
         addedElements,
         form,
       } = merged;
+      setExcludedFields(snapshot.excluded);
       if (addedCount === 0 && removedCount === 0 && optionsUpdatedCount === 0) return;
 
-      activeFormRef.current = form;
-      setActiveForm(form);
+      // Reconcile any user edits made while mergeDomDeltaIntoForm awaited local storage.
+      const latestBeforeSet = activeFormRef.current;
+      const reconciledFields = latestBeforeSet
+        ? form.fields.map((mergedField) => {
+          const prevSnap = currentForm.fields.find((f) => f.id === mergedField.id);
+          const latest = latestBeforeSet.fields.find((f) => f.id === mergedField.id);
+          if (latest && (!prevSnap || latest.value !== prevSnap.value) && latest.source === 'user') {
+            return { ...mergedField, value: latest.value, source: latest.source };
+          }
+          return mergedField;
+        })
+        : form.fields;
+      const reconciledForm = { ...form, fields: reconciledFields };
+
+      activeFormRef.current = reconciledForm;
+      setActiveForm(reconciledForm);
       const notes: string[] = [];
       if (addedCount > 0) notes.push(`+${addedCount} new ${addedCount === 1 ? 'field' : 'fields'}`);
       if (newlyPopulatedFieldIds.length > 0) {
         const loadedLabel =
-          form.fields.find((f) => f.id === newlyPopulatedFieldIds[0])?.label ?? 'dropdown';
+          reconciledForm.fields.find((f) => f.id === newlyPopulatedFieldIds[0])?.label ?? 'dropdown';
         notes.push(`choices ready for ${loadedLabel}`);
         setJumpToFieldId(newlyPopulatedFieldIds[0]);
       } else if (optionsUpdatedCount > 0) {
@@ -268,6 +288,7 @@ export default function FocusEntry({
         onDeviceOnly,
         nanoEnabled,
       });
+      setExcludedFields(fastResult.excluded);
       if (!fastResult.ok || !fastResult.form) {
         setScanReason(fastResult.reason ?? 'No form fields found on this page.');
         return;
@@ -275,6 +296,7 @@ export default function FocusEntry({
 
       const token = ++sessionTokenRef.current;
       const initialForm = autoFillFromVault(fastResult.form, persona);
+      setExcludedFields(fastResult.excluded);
       setActivePageUrl(fastResult.pageUrl);
       setActiveForm(initialForm);
       setActiveFieldIds([]);
@@ -304,6 +326,7 @@ export default function FocusEntry({
     setDeltaNotice(null);
     setActiveFieldIds([]);
     setActiveForm(null);
+    setExcludedFields([]);
     setActivePageUrl(undefined);
     setView('entry');
   };
@@ -363,6 +386,100 @@ export default function FocusEntry({
     [runSettledSync]
   );
 
+  const handleAcceptAll = useCallback(
+    async (values: Record<string, string>) => {
+      if (!activeForm) return { ok: false, filledCount: 0, reason: 'No active form.' };
+      const result = await fillConfirmedFields(values, activeForm);
+      if (result.filledCount > 0) {
+        void nudgeFormObserver();
+      }
+      return {
+        ok: result.ok,
+        filledCount: result.filledCount,
+        reason: result.reason,
+      };
+    },
+    [activeForm]
+  );
+
+  const handleResolveSuggestion = useCallback(
+    (field: FocusField, accept: boolean) => {
+      const suggestedKey = field.suggestedVaultKey;
+      const persona = personaRef.current;
+      if (field.fingerprint) {
+        void saveConfirmedFieldMapping(
+          activePageUrl,
+          field.fingerprint,
+          accept && suggestedKey ? suggestedKey : 'none',
+          field.label
+        );
+      }
+
+      setActiveForm((prev) => {
+        if (!prev) return prev;
+        if (accept && suggestedKey && persona && !isSensitiveField(field)) {
+          const filledSingle = autoFillFromVault(
+            {
+              ...prev,
+              fields: [
+                {
+                  ...field,
+                  vaultKey: suggestedKey,
+                  suggestedVaultKey: undefined,
+                  needsUserAttention: false,
+                  confidence: 0.95,
+                },
+              ],
+            },
+            persona
+          ).fields[0];
+          if (filledSingle && filledSingle.value.trim() !== '') {
+            void fillFieldLive(filledSingle, filledSingle.value).then(() => nudgeFormObserver());
+            return {
+              ...prev,
+              fields: prev.fields.map((item) => (item.id === field.id ? filledSingle : item)),
+            };
+          }
+        }
+        return {
+          ...prev,
+          fields: prev.fields.map((item) =>
+            item.id === field.id
+              ? {
+                ...item,
+                suggestedVaultKey: undefined,
+                needsUserAttention: false,
+              }
+              : item
+          ),
+        };
+      });
+    },
+    [activePageUrl]
+  );
+
+  const handleSaveCustomField = useCallback(async (field: FocusField) => {
+    if (isSensitiveField(field)) {
+      return { saved: false, reason: 'Private fields are never saved.' };
+    }
+    const result = await saveCustomField(field.label, field.value);
+    if (result.saved && result.key) {
+      setActiveForm((prev) =>
+        prev
+          ? {
+            ...prev,
+            fields: prev.fields.map((item) =>
+              item.id === field.id
+                ? { ...item, learnedCustomKey: result.key, source: 'saved' }
+                : item
+            ),
+          }
+          : prev
+      );
+    }
+    return result;
+  }, []);
+
   const handleRefreshOptions = useCallback(() => {
     const token = sessionTokenRef.current;
     void scanPage().then((snapshot) => {
@@ -415,6 +532,8 @@ export default function FocusEntry({
         )}
         <FocusPanel
           form={activeForm}
+          persona={fillingPersona}
+          excludedFields={excludedFields}
           isActive={isActive}
           isSyncing={isSyncingPage}
           initialLanguage={language}
@@ -425,6 +544,9 @@ export default function FocusEntry({
           onFormChange={setActiveForm}
           onFieldCommit={handleFieldCommit}
           onCommitStep={handleCommitStep}
+          onAcceptAll={handleAcceptAll}
+          onResolveSuggestion={handleResolveSuggestion}
+          onSaveCustomField={handleSaveCustomField}
           onActiveFieldsChange={setActiveFieldIds}
           onExit={leaveFocus}
           onConfirm={confirmValues}
@@ -440,11 +562,10 @@ export default function FocusEntry({
         <div
           role="status"
           aria-live="polite"
-          className={`rounded-xl border px-3 py-3 text-xs font-semibold ${
-            isSuccess
-              ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#059669]'
-              : 'border-[#FDE68A] bg-[#FFFBEB] text-[#D97706]'
-          }`}
+          className={`rounded-xl border px-3 py-3 text-xs font-semibold ${isSuccess
+            ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#059669]'
+            : 'border-[#FDE68A] bg-[#FFFBEB] text-[#D97706]'
+            }`}
         >
           <p>{completion.message}</p>
           {completion.failedFields.length > 0 && (
@@ -479,6 +600,8 @@ export default function FocusEntry({
         </p>
       )}
 
+      {excludedFields.some(isApaarExcludedField) && <ApaarHelperCard language={language} />}
+
       <button
         type="button"
         onClick={() => void startLiveForm()}
@@ -504,11 +627,10 @@ export default function FocusEntry({
                   type="button"
                   aria-pressed={language === lang.code}
                   onClick={() => handleLanguageSelect(lang.code)}
-                  className={`rounded-md px-2 py-0.5 transition cursor-pointer ${
-                    language === lang.code
-                      ? 'bg-white text-[#331E6D] shadow-xs'
-                      : 'text-[#64748B] hover:text-[#1E1B4B]'
-                  }`}
+                  className={`rounded-md px-2 py-0.5 transition cursor-pointer ${language === lang.code
+                    ? 'bg-white text-[#331E6D] shadow-xs'
+                    : 'text-[#64748B] hover:text-[#1E1B4B]'
+                    }`}
                 >
                   {lang.label}
                 </button>

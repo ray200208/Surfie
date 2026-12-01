@@ -1,15 +1,25 @@
 import type { ScannedField } from './scanMessages';
 import { isValidVaultKey, looksLikeJunkLabel, normalizeAscii } from './fieldRules';
+import { getSensitiveFieldReason, looksLikeSensitiveValue } from './fieldSafety';
 import type { FocusVaultKey } from './types';
 
 const SITE_MEMORY_STORAGE_KEY = 'surfie_forms_site_memory_v1';
 const AI_PREFS_STORAGE_KEY = 'surfie_forms_ai_prefs_v1';
+const CUSTOM_FIELDS_STORAGE_KEY = 'surfie_forms_custom_fields_v1';
 const MAX_SITES = 50;
 const MAX_FIELDS_PER_SITE = 120;
+const MAX_CUSTOM_FIELDS = 100;
 
 export interface LearnedFieldMemory {
   vaultKey: FocusVaultKey | 'none';
   cleanLabel?: string;
+  updatedAt: number;
+}
+
+export interface CustomFieldEntry {
+  key: string;
+  label: string;
+  value: string;
   updatedAt: number;
 }
 
@@ -40,9 +50,13 @@ export function normalizePageKey(pageUrl: string | undefined): string {
   }
 }
 
-export function buildFieldFingerprint(element: Pick<ScannedField, 'label' | 'kind' | 'inputType' | 'name' | 'groupHint' | 'placeholder'>): string {
+export function buildFieldFingerprint(
+  element: Pick<ScannedField, 'label' | 'kind' | 'inputType' | 'name' | 'groupHint' | 'placeholder'>
+): string {
   const safeName = element.name && !looksLikeJunkLabel(element.name) ? normalizeAscii(element.name) : '';
-  const safeLabel = !looksLikeJunkLabel(element.label) ? element.label.trim().toLowerCase().replace(/\s+/g, ' ') : '';
+  const safeLabel = !looksLikeJunkLabel(element.label)
+    ? element.label.trim().toLowerCase().replace(/\s+/g, ' ')
+    : '';
   const safePlaceholder = element.placeholder.trim().toLowerCase().replace(/\s+/g, ' ');
   const safeGroup = element.groupHint.trim().toLowerCase().replace(/\s+/g, ' ');
   return [element.kind, element.inputType, safeName, safeLabel || safePlaceholder, safeGroup].join('|');
@@ -103,6 +117,20 @@ export async function saveSiteMemoryEntries(
 
   for (const [fingerprint, item] of entries) {
     if (!fingerprint) continue;
+    if (
+      item.cleanLabel &&
+      getSensitiveFieldReason({
+        type: 'text',
+        autocomplete: '',
+        name: '',
+        id: '',
+        label: item.cleanLabel,
+        placeholder: '',
+        ariaLabel: '',
+      }) !== null
+    ) {
+      continue;
+    }
     const validKey: FocusVaultKey | 'none' =
       item.vaultKey === 'none' || isValidVaultKey(item.vaultKey) ? item.vaultKey : 'none';
     merged[fingerprint] = {
@@ -120,6 +148,137 @@ export async function saveSiteMemoryEntries(
 
   store[key] = { fields: trimmedFields, updatedAt: now };
   await writeStore(store);
+}
+
+export async function saveConfirmedFieldMapping(
+  pageUrl: string | undefined,
+  fingerprint: string,
+  vaultKey: FocusVaultKey | 'none',
+  cleanLabel?: string
+): Promise<void> {
+  if (!pageUrl || !fingerprint) return;
+  await saveSiteMemoryEntries(pageUrl, {
+    [fingerprint]: { vaultKey, cleanLabel },
+  });
+}
+
+export function normalizeCustomFieldKey(label: string): string {
+  const cleaned = label
+    .replace(/\s*\((?:confirm again|if other \/ specify)\)\s*/gi, ' ')
+    .trim();
+  if (!cleaned || looksLikeJunkLabel(cleaned)) return '';
+  const normalized = normalizeAscii(cleaned).replace(/\s+/g, ' ').trim();
+  return normalized.length >= 2 ? normalized : '';
+}
+
+async function readCustomStore(): Promise<Record<string, CustomFieldEntry>> {
+  if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+    return new Promise((resolve) => {
+      chrome.storage.local.get([CUSTOM_FIELDS_STORAGE_KEY], (res) => {
+        const raw = res[CUSTOM_FIELDS_STORAGE_KEY];
+        resolve(raw && typeof raw === 'object' ? (raw as Record<string, CustomFieldEntry>) : {});
+      });
+    });
+  }
+  try {
+    const raw = localStorage.getItem(CUSTOM_FIELDS_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, CustomFieldEntry>) : {};
+  } catch {
+    return {};
+  }
+}
+
+async function writeCustomStore(entries: Record<string, CustomFieldEntry>): Promise<void> {
+  const pruned = Object.fromEntries(
+    Object.entries(entries)
+      .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
+      .slice(0, MAX_CUSTOM_FIELDS)
+  );
+  if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+    await chrome.storage.local.set({ [CUSTOM_FIELDS_STORAGE_KEY]: pruned });
+  } else {
+    try {
+      localStorage.setItem(CUSTOM_FIELDS_STORAGE_KEY, JSON.stringify(pruned));
+    } catch {
+      // Ignore storage errors in non-extension contexts.
+    }
+  }
+}
+
+export async function loadCustomFields(): Promise<Record<string, CustomFieldEntry>> {
+  return readCustomStore();
+}
+
+export async function saveCustomField(
+  label: string,
+  value: string
+): Promise<{ saved: boolean; key?: string; reason?: string }> {
+  const trimmedValue = value.trim();
+  if (!trimmedValue) {
+    return { saved: false, reason: 'Empty value cannot be saved.' };
+  }
+
+  const sensitiveReason = getSensitiveFieldReason({
+    type: 'text',
+    autocomplete: '',
+    name: label,
+    id: '',
+    label,
+    placeholder: '',
+    ariaLabel: '',
+  });
+  if (sensitiveReason) {
+    return { saved: false, reason: `Private field blocked: ${sensitiveReason}` };
+  }
+
+  if (looksLikeSensitiveValue(trimmedValue)) {
+    return { saved: false, reason: 'Private ID or card numbers are never stored.' };
+  }
+
+  const key = normalizeCustomFieldKey(label);
+  if (!key) {
+    return { saved: false, reason: 'Field label is not descriptive enough to reuse safely.' };
+  }
+
+  const current = await readCustomStore();
+  current[key] = {
+    key,
+    label: label.trim().slice(0, 80),
+    value: trimmedValue.slice(0, 240),
+    updatedAt: Date.now(),
+  };
+  await writeCustomStore(current);
+  return { saved: true, key };
+}
+
+export async function deleteCustomField(normalizedKey: string): Promise<void> {
+  const current = await readCustomStore();
+  if (!(normalizedKey in current)) return;
+  delete current[normalizedKey];
+  await writeCustomStore(current);
+}
+
+export function matchCustomField(
+  label: string,
+  entries: Record<string, CustomFieldEntry>
+): CustomFieldEntry | null {
+  const key = normalizeCustomFieldKey(label);
+  if (!key) return null;
+  if (
+    getSensitiveFieldReason({
+      type: 'text',
+      autocomplete: '',
+      name: '',
+      id: '',
+      label,
+      placeholder: '',
+      ariaLabel: '',
+    }) !== null
+  ) {
+    return null;
+  }
+  if (entries[key]) return entries[key];
+  return null;
 }
 
 export async function getFormsAiPreferences(): Promise<FormsAiPreferences> {

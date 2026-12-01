@@ -5,13 +5,17 @@ import {
   buildReviewItems,
   canSubmit,
   getConfirmableValues,
+  isSensitiveField,
   parseMulti,
 } from './plan';
+import { isApaarExcludedField } from './fieldSafety';
 import { matchOptionByValueOrLabel } from './optionMatch';
 import { parseSpokenDate } from './plainQuestion';
+import type { ExcludedScannedField } from './scanMessages';
 import type { FocusField as FocusFieldModel, FocusForm, FocusMode, FocusStep } from './types';
-import type { LanguageCode } from '../../../shared/types';
+import type { LanguageCode, PersonaProfile } from '../../../shared/types';
 import { LANGUAGE_META, requestElevenLabsTts } from '../../../shared/voiceClient';
+import ApaarHelperCard from './ApaarHelperCard';
 import FocusField from './FocusField';
 import ReviewCard from './ReviewCard';
 import VoiceButton from './VoiceButton';
@@ -19,6 +23,8 @@ import { ReadAloudButton } from '../../../sidepanel/ReadAloudButton';
 
 export interface FocusPanelProps {
   form: FocusForm;
+  persona?: PersonaProfile;
+  excludedFields?: ExcludedScannedField[];
   isActive?: boolean;
   isSyncing?: boolean;
   initialLanguage?: LanguageCode;
@@ -29,6 +35,9 @@ export interface FocusPanelProps {
   onFormChange?: (form: FocusForm) => void;
   onFieldCommit?: (field: FocusFieldModel, value: string) => Promise<void> | void;
   onCommitStep?: (fields: FocusFieldModel[]) => Promise<void>;
+  onAcceptAll?: (values: Record<string, string>) => Promise<{ ok: boolean; filledCount: number; reason?: string }>;
+  onResolveSuggestion?: (field: FocusFieldModel, accept: boolean) => void;
+  onSaveCustomField?: (field: FocusFieldModel) => Promise<{ saved: boolean; key?: string; reason?: string }>;
   onActiveFieldsChange?: (fieldIds: string[]) => void;
   onExit?: () => void;
   onConfirm?: (values: Record<string, string>) => void;
@@ -46,6 +55,8 @@ function isFieldAnswered(field: FocusForm['fields'][number]): boolean {
 
 export default function FocusPanel({
   form,
+  persona,
+  excludedFields = [],
   isActive = true,
   isSyncing = false,
   initialLanguage = 'EN',
@@ -56,6 +67,9 @@ export default function FocusPanel({
   onFormChange,
   onFieldCommit,
   onCommitStep,
+  onAcceptAll,
+  onResolveSuggestion,
+  onSaveCustomField,
   onActiveFieldsChange,
   onExit,
   onConfirm,
@@ -69,6 +83,8 @@ export default function FocusPanel({
   const [focusedFieldId, setFocusedFieldId] = useState<string | null>(null);
   const [temporaryEditFieldId, setTemporaryEditFieldId] = useState<string | null>(null);
   const [showingOriginal, setShowingOriginal] = useState(false);
+  const [acceptAllPending, setAcceptAllPending] = useState(false);
+  const [acceptAllNotice, setAcceptAllNotice] = useState<string | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const propFormRef = useRef(form);
   const lastEmittedFormRef = useRef<FocusForm | null>(null);
@@ -142,7 +158,19 @@ export default function FocusPanel({
         : [];
   const visibleStepKey = `${stepKey}:${temporaryEditFieldId ?? ''}`;
   const spotlightKey = `${visibleStepKey}:${activeFieldIds.join(',')}`;
-  const autoFilledCount = plan.autoFilledFieldIds.length;
+  const autoFilledFields = localForm.fields.filter(
+    (f) => (f.source === 'vault' || f.source === 'saved') && !isSensitiveField(f) && f.value.trim() !== ''
+  );
+  const autoFilledCount = autoFilledFields.length;
+  const mediumConfidenceFields = localForm.fields.filter(
+    (f) =>
+      Boolean(f.suggestedVaultKey) &&
+      f.source === null &&
+      f.value.trim() === '' &&
+      !isSensitiveField(f) &&
+      Boolean(persona?.[f.suggestedVaultKey!])
+  );
+  const hasApaarExcluded = excludedFields.some(isApaarExcludedField);
   const isLastStep = stepIndex >= plan.steps.length - 1;
   const requiredFieldsComplete =
     currentStep.kind === 'review'
@@ -275,11 +303,13 @@ export default function FocusPanel({
     onJumpHandled?.();
   }, [jumpToFieldId, onJumpHandled, plan.steps]);
 
+  const stepNavKey = `${stepIndex}:${currentStep.kind}:${temporaryEditFieldId ?? ''}`;
+
   useEffect(() => {
     if (showingOriginal) return;
     headingRef.current?.focus();
     setFocusedFieldId(null);
-  }, [showingOriginal, visibleStepKey]);
+  }, [showingOriginal, stepNavKey]);
 
   useEffect(() => {
     if (showingOriginal) return;
@@ -316,7 +346,7 @@ export default function FocusPanel({
     if (
       updatedField &&
       onFieldCommit &&
-      (updatedField.inputType === 'select' ||
+      ((updatedField.inputType === 'select' && Boolean(updatedField.options?.length)) ||
         updatedField.inputType === 'radio' ||
         updatedField.inputType === 'checkbox' ||
         updatedField.inputType === 'multiselect')
@@ -379,6 +409,31 @@ export default function FocusPanel({
       </div>
     );
   }
+
+  const handleAcceptAllClick = async () => {
+    if (acceptAllPending || autoFilledFields.length === 0) return;
+    const autoValues = Object.fromEntries(autoFilledFields.map((f) => [f.id, f.value]));
+    const noGapStepsRemain = plan.steps.every((step) => step.kind === 'review');
+    if (noGapStepsRemain && canSubmit(buildReviewItems(localForm)) && onConfirm) {
+      stopAutoRead();
+      onConfirm(getConfirmableValues(localForm));
+      return;
+    }
+    if (!onAcceptAll) return;
+    setAcceptAllPending(true);
+    try {
+      const res = await onAcceptAll(autoValues);
+      if (res.filledCount > 0) {
+        setAcceptAllNotice(
+          `Filled ${res.filledCount} ${res.filledCount === 1 ? 'field' : 'fields'} on the webpage`
+        );
+      } else {
+        setAcceptAllNotice(res.reason || 'Checked auto-filled fields');
+      }
+    } finally {
+      setAcceptAllPending(false);
+    }
+  };
 
   const unitLabel = mode === 'spotlight-only' ? 'Question' : 'Card';
 
@@ -478,13 +533,75 @@ export default function FocusPanel({
               style={{ width: `${progress}%` }}
             />
           </div>
-          {autoFilledCount > 0 && (
-            <p className="text-[10px] font-semibold text-[#059669]">
-              {autoFilledCount} {autoFilledCount === 1 ? 'field' : 'fields'} filled automatically from your profile
-            </p>
+          {autoFilledCount > 0 && currentStep.kind !== 'review' && (
+            <div className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] px-2.5 py-2">
+              <div className="min-w-0">
+                <p className="text-[10px] font-bold text-[#059669]">
+                  {acceptAllNotice ||
+                    `${autoFilledCount} ${autoFilledCount === 1 ? 'field' : 'fields'} ready from your profile`}
+                </p>
+                <p className="truncate text-[10px] text-[#065F46]">
+                  {autoFilledFields
+                    .slice(0, 3)
+                    .map((f) => f.label)
+                    .join(' • ')}
+                  {autoFilledFields.length > 3 ? ` +${autoFilledFields.length - 3}` : ''}
+                </p>
+              </div>
+              {(onAcceptAll || canSubmit(buildReviewItems(localForm))) && !acceptAllNotice && (
+                <button
+                  type="button"
+                  disabled={acceptAllPending}
+                  onClick={() => void handleAcceptAllClick()}
+                  className="pp-cta-gradient shrink-0 rounded-lg px-2.5 py-1 text-[10px] font-bold text-white shadow-xs transition cursor-pointer disabled:opacity-50"
+                >
+                  {acceptAllPending ? 'Filling…' : 'Accept All'}
+                </button>
+              )}
+            </div>
           )}
         </div>
       </header>
+
+      {mediumConfidenceFields.length > 0 && currentStep.kind !== 'review' && onResolveSuggestion && (
+        <div className="space-y-2 rounded-xl border border-[#FDE68A] bg-[#FFFBEB] p-3 text-xs text-[#1E1B4B]">
+          <p className="text-[10px] font-bold uppercase tracking-wider text-[#D97706]">
+            Confirm suggested match
+          </p>
+          {mediumConfidenceFields.slice(0, 2).map((field) => {
+            const suggestedKey = field.suggestedVaultKey!;
+            const suggestedVal = persona?.[suggestedKey];
+            if (typeof suggestedVal !== 'string' || !suggestedVal.trim()) return null;
+            return (
+              <div
+                key={field.id}
+                className="flex items-center justify-between gap-2 rounded-lg border border-[#FDE68A]/80 bg-white px-2.5 py-2"
+              >
+                <div className="min-w-0">
+                  <p className="truncate text-[11px] font-bold text-[#1E1B4B]">{field.label}</p>
+                  <p className="truncate text-[10px] text-[#475569]">Use &ldquo;{suggestedVal}&rdquo;?</p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => onResolveSuggestion(field, true)}
+                    className="rounded-md bg-[#331E6D] px-2 py-1 text-[10px] font-bold text-white transition hover:bg-[#271554] cursor-pointer"
+                  >
+                    Yes
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onResolveSuggestion(field, false)}
+                    className="rounded-md border border-[#E2E8F0] bg-white px-2 py-1 text-[10px] font-semibold text-[#64748B] transition hover:bg-[#F8F9FC] cursor-pointer"
+                  >
+                    No
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {currentStep.kind === 'review' && !isTemporaryEditing ? (
         <ReviewCard
@@ -502,8 +619,10 @@ export default function FocusPanel({
             <div className="mt-3 space-y-3">
               <FocusField
                 field={temporaryEditField}
+                language={language}
                 onFocus={() => setFocusedFieldId(temporaryEditField.id)}
                 onRefreshOptions={onRefreshOptions}
+                onSaveCustomField={onSaveCustomField}
                 onChange={(value) => updateField(temporaryEditField.id, value)}
               />
               <div className="flex justify-end">
@@ -522,8 +641,10 @@ export default function FocusPanel({
               <FocusField
                 key={field.id}
                 field={field}
+                language={language}
                 onFocus={() => setFocusedFieldId(field.id)}
                 onRefreshOptions={onRefreshOptions}
+                onSaveCustomField={onSaveCustomField}
                 onChange={(value) => updateField(field.id, value)}
                 onEnter={
                   index === stepFields.length - 1 && requiredFieldsComplete && !isSyncing
@@ -536,6 +657,8 @@ export default function FocusPanel({
           )}
         </div>
       )}
+
+      {hasApaarExcluded && <ApaarHelperCard language={language} />}
 
       {currentStep.kind !== 'review' && !isTemporaryEditing && <nav className="flex items-center justify-between gap-2" aria-label="Focus Mode navigation">
         <button

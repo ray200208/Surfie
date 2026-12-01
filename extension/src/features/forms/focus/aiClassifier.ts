@@ -6,6 +6,7 @@ import {
   isNonUserNameField,
   isValidVaultKey,
 } from './fieldRules';
+import { getSensitiveFieldReason } from './fieldSafety';
 import type { ScannedField } from './scanMessages';
 import { FOCUS_VAULT_KEYS, type FocusVaultKey } from './types';
 
@@ -110,17 +111,55 @@ function stripHtmlAndControlChars(raw: unknown): string | undefined {
   return cleaned || undefined;
 }
 
+export function scrubPotentialPiiText(raw: string): string {
+  return raw
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted-email]')
+    .replace(/(?:\+?\d[\d\s().-]{7,}\d)/g, (match) => {
+      const digits = match.replace(/\D/g, '');
+      return digits.length >= 10 ? '[redacted-number]' : match;
+    })
+    .replace(/\b[A-Z]{5}\d{4}[A-Z]\b/gi, '[redacted-id]');
+}
+
+function isSensitiveScannedField(field: ScannedField): boolean {
+  const combinedLabel = [field.label, field.nearbyText ?? '', field.groupHint].filter(Boolean).join(' ');
+  return (
+    getSensitiveFieldReason({
+      type: field.inputType,
+      autocomplete: field.autocomplete,
+      name: field.name,
+      id: field.id,
+      label: combinedLabel,
+      placeholder: field.placeholder,
+      ariaLabel: combinedLabel,
+    }) !== null
+  );
+}
+
 function toSafeMetadataPayload(field: ScannedField) {
   return {
     id: field.id,
-    label: field.label.slice(0, 120),
-    nearby_text: (field.nearbyText ?? '').slice(0, 240),
-    group_hint: field.groupHint.slice(0, 100),
+    label: scrubPotentialPiiText(field.label).slice(0, 120),
+    nearby_text: scrubPotentialPiiText(field.nearbyText ?? '').slice(0, 240),
+    group_hint: scrubPotentialPiiText(field.groupHint).slice(0, 100),
     kind: field.kind,
     input_type: field.inputType,
     autocomplete: field.autocomplete.slice(0, 60),
-    placeholder: field.placeholder.slice(0, 100),
-    options: field.options.slice(0, 12).map((opt) => opt.label.slice(0, 60)),
+    placeholder: scrubPotentialPiiText(field.placeholder).slice(0, 100),
+    options: field.options.slice(0, 12).map((opt) => scrubPotentialPiiText(opt.label).slice(0, 60)),
+  };
+}
+
+export function buildZeroPiiClassifyPayload(
+  fields: ScannedField[],
+  pageTitle: string,
+  language: LanguageCode
+) {
+  const safeFields = fields.filter((field) => !isSensitiveScannedField(field));
+  return {
+    language,
+    page_title: scrubPotentialPiiText(pageTitle).slice(0, 120),
+    fields: safeFields.map(toSafeMetadataPayload),
   };
 }
 
@@ -194,11 +233,11 @@ async function classifyWithNano(
       const chunk = fields.slice(offset, offset + CHUNK_SIZE);
       const compactPayload = chunk.map((field) => ({
         id: field.id,
-        label: field.label.slice(0, 80),
-        nearby: (field.nearbyText ?? '').slice(0, 140),
+        label: scrubPotentialPiiText(field.label).slice(0, 80),
+        nearby: scrubPotentialPiiText(field.nearbyText ?? '').slice(0, 140),
         kind: field.kind,
         type: field.inputType,
-        placeholder: field.placeholder.slice(0, 60),
+        placeholder: scrubPotentialPiiText(field.placeholder).slice(0, 60),
       }));
 
       try {
@@ -251,21 +290,29 @@ async function classifyWithGeminiFlash(
   const results = new Map<string, AiFieldClassification>();
   if (fields.length === 0) return { results };
 
+  const payload = buildZeroPiiClassifyPayload(fields, pageTitle, language);
+  if (payload.fields.length === 0) return { results };
+
   const baseUrl = await getBackendUrl();
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const res = await fetch(`${baseUrl}/api/forms/classify`, {
+    const body = JSON.stringify(payload);
+    let res = await fetch(`${baseUrl}/api/forms/map`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        language,
-        page_title: pageTitle.slice(0, 120),
-        fields: fields.map(toSafeMetadataPayload),
-      }),
+      body,
       signal: controller.signal,
     });
+    if (res.status === 404) {
+      res = await fetch(`${baseUrl}/api/forms/classify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+        signal: controller.signal,
+      });
+    }
 
     if (!res.ok) {
       return { results, error: `Cloud classifier HTTP ${res.status}` };
@@ -349,6 +396,7 @@ export async function classifyLeftoverFields(
   const cloudQueue: ScannedField[] = [];
 
   for (const field of fields) {
+    if (isSensitiveScannedField(field)) continue;
     const combinedText = `${field.label} ${field.placeholder} ${field.nearbyText ?? ''} ${field.groupHint}`;
     const needsNonEnglish = options.language !== 'EN' || isNonEnglishText(combinedText);
 
