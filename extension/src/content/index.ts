@@ -4,6 +4,8 @@ import type {
   FillFieldInstruction,
   FillFieldsResult,
   PageContext,
+  PageLink,
+  PageSection,
   PageSnapshot,
   VisibleDomElement,
   StepTarget,
@@ -1416,6 +1418,417 @@ async function scrapeBriefing(source: 'calendar' | 'weather' | 'classroom'): Pro
   return { items: Array.from(new Set(formattedDeadlines)).slice(0, 8) };
 }
 
+const SECTION_HEADING_OR_ACTION_TAGS = new Set([
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'button',
+  'a',
+  'label',
+  'summary',
+]);
+const SECTION_HEADING_TAGS = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
+const INTERACTIVE_ROLES = new Set(['button', 'tab', 'menuitem', 'link']);
+const MAX_SECTION_TEXT_CHARS = 240;
+const MAX_PAGE_SECTIONS = 140;
+const MAX_PAGE_SECTION_TOTAL_CHARS = 22_000;
+const MAX_PAGE_LINKS = 100;
+
+function resolveElementHref(el: Element): string | undefined {
+  const raw = el instanceof HTMLAnchorElement ? el.getAttribute('href') : null;
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith('#') || /^(javascript|mailto|tel|data):/i.test(trimmed)) {
+    return undefined;
+  }
+  try {
+    const resolved = new URL(trimmed, window.location.href);
+    if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return undefined;
+    return resolved.href;
+  } catch {
+    return undefined;
+  }
+}
+
+function humanizeUrlSlug(href: string): string {
+  try {
+    const u = new URL(href);
+    const parts = u.pathname.split('/').filter(Boolean);
+    const last = parts[parts.length - 1] ?? u.hostname;
+    return decodeURIComponent(last)
+      .replace(/\.[a-z0-9]{1,5}$/i, '')
+      .replace(/[-_]+/g, ' ')
+      .trim()
+      .slice(0, 80);
+  } catch {
+    return '';
+  }
+}
+
+function extractNavigableLinks(): PageLink[] {
+  const currentBase = `${window.location.origin}${window.location.pathname}${window.location.search}`;
+  const currentOrigin = window.location.origin;
+
+  const anchors = Array.from(document.querySelectorAll('a[href]'));
+  const byUrl = new Map<string, PageLink & { sameOrigin: boolean; areaRank: number }>();
+
+  const areaRankMap: Record<PageLink['area'], number> = {
+    nav: 0,
+    header: 1,
+    main: 2,
+    sidebar: 3,
+    footer: 4,
+  };
+
+  for (const el of anchors) {
+    if (el.closest('#pandapilot-shadow-root, script, style, noscript, template')) continue;
+    const href = resolveElementHref(el);
+    if (!href) continue;
+
+    let parsed: URL;
+    try {
+      parsed = new URL(href);
+    } catch {
+      continue;
+    }
+
+    const normalizedBase = `${parsed.origin}${parsed.pathname}${parsed.search}`;
+    if (normalizedBase === currentBase) continue;
+
+    const area: PageLink['area'] = el.closest('nav, [role="navigation"]')
+      ? 'nav'
+      : el.closest('header')
+        ? 'header'
+        : el.closest('footer')
+          ? 'footer'
+          : el.closest('aside, [role="complementary"]')
+            ? 'sidebar'
+            : 'main';
+
+    const visible = isRenderedElement(el);
+    const rawText = normText(
+      (el as HTMLElement).innerText ||
+        el.textContent ||
+        el.getAttribute('aria-label') ||
+        el.getAttribute('title')
+    );
+    const text = (rawText || humanizeUrlSlug(href)).slice(0, 140);
+    if (text.length < 2) continue;
+
+    const selector = visible ? buildRobustSelector(el) : '';
+    const dedupeKey = `${normalizedBase}${parsed.hash && parsed.hash !== '#' ? parsed.hash : ''}`;
+    const existing = byUrl.get(dedupeKey);
+    const candidate: PageLink & { sameOrigin: boolean; areaRank: number } = {
+      selector,
+      text,
+      href,
+      area,
+      visible,
+      sameOrigin: parsed.origin === currentOrigin,
+      areaRank: areaRankMap[area],
+    };
+
+    if (!existing) {
+      byUrl.set(dedupeKey, candidate);
+    } else if (
+      (!existing.visible && candidate.visible) ||
+      (existing.visible === candidate.visible && candidate.text.length > existing.text.length)
+    ) {
+      byUrl.set(dedupeKey, candidate);
+    }
+  }
+
+  return Array.from(byUrl.values())
+    .sort((a, b) => {
+      if (a.sameOrigin !== b.sameOrigin) return a.sameOrigin ? -1 : 1;
+      if (a.areaRank !== b.areaRank) return a.areaRank - b.areaRank;
+      if (a.visible !== b.visible) return a.visible ? -1 : 1;
+      return 0;
+    })
+    .slice(0, MAX_PAGE_LINKS)
+    .map(({ selector, text, href, area, visible }) => ({
+      selector,
+      text,
+      href,
+      area,
+      visible,
+    }));
+}
+
+function extractPageSections(): {
+  url: string;
+  title: string;
+  sections: PageSection[];
+  links: PageLink[];
+} {
+  const primaryQuery =
+    'h1, h2, h3, h4, h5, h6, p, li, tr, dt, dd, blockquote, summary, button, a, label, [role="heading"], [role="button"], [role="tab"], [role="menuitem"], [role="link"]';
+  const candidates = Array.from(document.querySelectorAll(primaryQuery));
+
+  interface RawSectionCandidate extends PageSection {
+    order: number;
+    isPriority: boolean;
+  }
+
+  const deduped: RawSectionCandidate[] = [];
+  const seenIndexByText = new Map<string, number>();
+
+  const considerElement = (el: Element, isLeafFallback = false) => {
+    if (
+      el.closest('#pandapilot-shadow-root, script, style, noscript, template, svg, head, [hidden]')
+    ) {
+      return;
+    }
+    if (el.getAttribute('aria-hidden') === 'true') return;
+    if (!isRenderedElement(el)) return;
+
+    if (
+      isLeafFallback &&
+      el.querySelector('p, div, ul, ol, table, section, article, h1, h2, h3, h4, h5, h6')
+    ) {
+      return;
+    }
+
+    const rawText = normText(
+      (el as HTMLElement).innerText ||
+        el.textContent ||
+        el.getAttribute('aria-label') ||
+        el.getAttribute('title')
+    );
+    if (!rawText) return;
+
+    const tag = el.tagName.toLowerCase();
+    const role = (el.getAttribute('role') ?? '').toLowerCase();
+    const isInteractive =
+      tag === 'button' ||
+      tag === 'a' ||
+      tag === 'summary' ||
+      INTERACTIVE_ROLES.has(role);
+    const isPriority =
+      SECTION_HEADING_OR_ACTION_TAGS.has(tag) ||
+      role === 'heading' ||
+      INTERACTIVE_ROLES.has(role);
+
+    if (isLeafFallback && (rawText.length < 8 || rawText.length > MAX_SECTION_TEXT_CHARS)) {
+      return;
+    }
+    const minLen = isPriority ? 2 : 4;
+    if (rawText.length < minLen) return;
+
+    const text =
+      rawText.length > MAX_SECTION_TEXT_CHARS
+        ? `${rawText.slice(0, MAX_SECTION_TEXT_CHARS - 1).trimEnd()}…`
+        : rawText;
+    const key = text.toLowerCase();
+    const href = resolveElementHref(el);
+
+    const existingIdx = seenIndexByText.get(key);
+    if (existingIdx !== undefined) {
+      const existing = deduped[existingIdx];
+      if (!existing.isPriority && isPriority) {
+        deduped[existingIdx] = {
+          selector: buildRobustSelector(el),
+          tag,
+          text,
+          ...(href ? { href } : {}),
+          ...(isInteractive ? { interactive: true } : {}),
+          order: existing.order,
+          isPriority,
+        };
+      }
+      return;
+    }
+
+    seenIndexByText.set(key, deduped.length);
+    deduped.push({
+      selector: buildRobustSelector(el),
+      tag,
+      text,
+      ...(href ? { href } : {}),
+      ...(isInteractive ? { interactive: true } : {}),
+      order: deduped.length,
+      isPriority,
+    });
+  };
+
+  for (const el of candidates) {
+    considerElement(el, false);
+  }
+
+  // Fallback for React/div-heavy SPAs that render content inside generic spans/divs/cells
+  if (deduped.length < 40) {
+    const leafCandidates = Array.from(
+      document.querySelectorAll('td, th, figcaption, div, span')
+    );
+    for (const el of leafCandidates) {
+      considerElement(el, true);
+      if (deduped.length >= MAX_PAGE_SECTIONS) break;
+    }
+  }
+
+  let selected: RawSectionCandidate[];
+  if (deduped.length <= MAX_PAGE_SECTIONS) {
+    selected = deduped;
+  } else {
+    const headingsAndControls = deduped
+      .filter((c) => SECTION_HEADING_TAGS.has(c.tag) || c.interactive)
+      .slice(0, 50);
+    const pickedOrders = new Set(headingsAndControls.map((h) => h.order));
+    const remaining = deduped.filter((c) => !pickedOrders.has(c.order));
+    const slotsLeft = MAX_PAGE_SECTIONS - headingsAndControls.length;
+
+    const sampled: RawSectionCandidate[] = [];
+    if (slotsLeft > 0 && remaining.length > 0) {
+      const step = remaining.length / slotsLeft;
+      for (let i = 0; i < slotsLeft; i++) {
+        const idx = Math.min(remaining.length - 1, Math.floor(i * step));
+        sampled.push(remaining[idx]);
+      }
+    }
+
+    selected = [...headingsAndControls, ...sampled].sort((a, b) => a.order - b.order);
+  }
+
+  const sections: PageSection[] = [];
+  let totalChars = 0;
+  for (const item of selected) {
+    if (totalChars + item.text.length > MAX_PAGE_SECTION_TOTAL_CHARS) {
+      if (sections.length === 0) {
+        sections.push({
+          selector: item.selector,
+          tag: item.tag,
+          text: item.text.slice(0, MAX_PAGE_SECTION_TOTAL_CHARS),
+          ...(item.href ? { href: item.href } : {}),
+          ...(item.interactive ? { interactive: true } : {}),
+        });
+      }
+      break;
+    }
+    sections.push({
+      selector: item.selector,
+      tag: item.tag,
+      text: item.text,
+      ...(item.href ? { href: item.href } : {}),
+      ...(item.interactive ? { interactive: true } : {}),
+    });
+    totalChars += item.text.length;
+  }
+
+  return {
+    url: window.location.href,
+    title: document.title || window.location.hostname,
+    sections,
+    links: extractNavigableLinks(),
+  };
+}
+
+function findElementByQuote(quote: string): Element | null {
+  const needle = normText(quote).toLowerCase();
+  if (!needle || needle.length < 3) return null;
+
+  const candidates = Array.from(
+    document.querySelectorAll(
+      'h1, h2, h3, h4, h5, h6, p, li, tr, td, th, dt, dd, blockquote, summary, button, a, label, [role="heading"], [role="button"], [role="tab"], span, div'
+    )
+  ).filter((el) => !el.closest('#pandapilot-shadow-root') && isRenderedElement(el));
+
+  const exact = candidates
+    .filter((el) => normText(el.textContent).toLowerCase() === needle)
+    .sort((a, b) => a.querySelectorAll('*').length - b.querySelectorAll('*').length);
+  if (exact.length) return exact[0];
+
+  const substringMatches = candidates
+    .filter((el) => normText(el.textContent).toLowerCase().includes(needle))
+    .sort((a, b) => (a.textContent?.length ?? 0) - (b.textContent?.length ?? 0));
+  if (substringMatches.length) return substringMatches[0];
+
+  const tokens = needle.split(/[^a-z0-9]+/i).filter((t) => t.length >= 3);
+  if (!tokens.length) return null;
+
+  let bestEl: Element | null = null;
+  let bestScore = 0;
+  for (const el of candidates) {
+    const text = normText(el.textContent).toLowerCase();
+    if (!text || text.length > 600) continue;
+    const hits = tokens.filter((t) => text.includes(t)).length;
+    const ratio = hits / tokens.length;
+    if (ratio >= 0.6) {
+      const score = ratio * 10 - text.length * 0.005;
+      if (score > bestScore) {
+        bestScore = score;
+        bestEl = el;
+      }
+    }
+  }
+  return bestEl;
+}
+
+function spotlightByText(payload: {
+  quote: string;
+  message: string;
+  detail?: string;
+  matchNumber?: number;
+  matchTotal?: number;
+}): { ok: boolean; matchedSelector?: string; error?: string } {
+  const el = findElementByQuote(payload.quote);
+  if (!el) {
+    return {
+      ok: false,
+      error: `Could not locate "${payload.quote.slice(0, 60)}" on this page.`,
+    };
+  }
+  const selector = buildRobustSelector(el);
+  return highlightElement({
+    selector,
+    message: payload.message,
+    detail: payload.detail,
+    variant: 'spotlight',
+    matchNumber: payload.matchNumber,
+    matchTotal: payload.matchTotal,
+    fallbackText: payload.quote,
+  });
+}
+
+function clickNavElement(
+  selector: string,
+  fallbackText?: string
+): { ok: boolean; clickedText?: string; error?: string } {
+  let el: Element | null = null;
+  if (selector) {
+    try {
+      const candidate = document.querySelector(selector);
+      if (candidate && isRenderedElement(candidate)) el = candidate;
+    } catch {
+      el = null;
+    }
+  }
+  if (!el && fallbackText) {
+    el = findElementByQuote(fallbackText);
+  }
+  if (!el) {
+    return { ok: false, error: 'Target button or tab was not found on this page.' };
+  }
+
+  if (isFinalSubmitElement(el) || isSensitiveField(el)) {
+    return {
+      ok: false,
+      error: 'Blocked by Safety Gate: will not auto-click submit/payment/sensitive actions.',
+    };
+  }
+
+  const clickedText = resolveLabelText(el);
+  if (el instanceof HTMLElement) {
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    el.focus?.();
+    el.click();
+    return { ok: true, clickedText };
+  }
+  return { ok: false, error: 'Target element is not clickable.' };
+}
+
 chrome.runtime.onMessage.addListener((message: PandaMessage, _sender, sendResponse) => {
   if (!message || typeof message !== 'object') return false;
 
@@ -1439,6 +1852,20 @@ chrome.runtime.onMessage.addListener((message: PandaMessage, _sender, sendRespon
         elements: extractVisibleInteractiveDom(),
         url: window.location.href,
       });
+      return false;
+    }
+    case 'EXTRACT_PAGE_SECTIONS': {
+      sendResponse(extractPageSections());
+      return false;
+    }
+    case 'SPOTLIGHT_BY_TEXT': {
+      sendResponse(spotlightByText(message.payload));
+      return false;
+    }
+    case 'CLICK_NAV_ELEMENT': {
+      sendResponse(
+        clickNavElement(message.payload.selector, message.payload.fallbackText)
+      );
       return false;
     }
     case 'FILL_SAFE_FIELDS': {

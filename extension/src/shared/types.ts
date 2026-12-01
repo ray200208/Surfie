@@ -39,6 +39,29 @@ export interface HighlightTarget {
   selector: string;
   message: string;
   variant: 'spotlight' | 'warning' | 'success';
+  /** Optional 1-based match index and total count (renders "1 of N" pill + Prev/Next controls). */
+  matchNumber?: number;
+  matchTotal?: number;
+  /** Optional secondary detail/snippet text shown inside the spotlight badge. */
+  detail?: string;
+  /** Optional fallback text if selector shifts on dynamic SPAs. */
+  fallbackText?: string;
+}
+
+export interface PageSection {
+  selector: string;
+  tag: string;
+  text: string;
+  href?: string;
+  interactive?: boolean;
+}
+
+export interface PageLink {
+  selector: string;
+  text: string;
+  href: string;
+  area: 'nav' | 'header' | 'main' | 'sidebar' | 'footer';
+  visible: boolean;
 }
 
 export interface WorkflowStep {

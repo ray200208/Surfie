@@ -22,6 +22,8 @@ from schemas import (
     DiscoverResponse,
     FormClassifyRequest,
     FormClassifyResponse,
+    NavigateRequest,
+    NavigateResponse,
     NormalizedOption,
     RecommendedDecision,
     SttRequest,
@@ -330,3 +332,44 @@ def analyze_compare(req: AnalyzeRequest) -> AnalyzeResponse:
         powered_by=f"FastAPI + {used_model}",
         execution_layer="LAYER_C_DOM",
     )
+
+
+@app.post("/api/explore/navigate", response_model=NavigateResponse)
+def explore_navigate(req: NavigateRequest) -> NavigateResponse:
+    started = time.perf_counter()
+
+    local_hit = gemini_service.try_local_navigate(req, allow_partial=False)
+    if local_hit is not None:
+        elapsed = time.perf_counter() - started
+        print(
+            f"[PandaPilot] /api/explore/navigate ok via Layer A ({len(local_hit.matches)} matches) in {elapsed:.2f}s",
+            flush=True,
+        )
+        return local_hit
+
+    if not gemini_service.is_gemini_configured():
+        fallback = gemini_service.try_local_navigate(req, allow_partial=True)
+        if fallback is not None:
+            return fallback
+        raise HTTPException(
+            status_code=503,
+            detail="GEMINI_API_KEY not configured on backend; no local keyword matches found.",
+        )
+
+    try:
+        res = gemini_service.semantic_navigate_page(req)
+        elapsed = time.perf_counter() - started
+        print(
+            f"[PandaPilot] /api/explore/navigate ok ({len(res.matches)} matches, "
+            f"{len(res.linked_results)} linked, {res.pages_checked} pages) "
+            f"in {elapsed:.2f}s (model={res.powered_by})",
+            flush=True,
+        )
+        return res
+    except Exception as exc:
+        elapsed = time.perf_counter() - started
+        print(f"[PandaPilot] /api/explore/navigate failed in {elapsed:.2f}s: {exc}", flush=True)
+        fallback = gemini_service.try_local_navigate(req, allow_partial=True)
+        if fallback is not None:
+            return fallback
+        raise HTTPException(status_code=502, detail=f"Gemini navigate error: {exc}") from exc

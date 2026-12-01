@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 CompareCategory = Literal["product", "service", "travel", "general"]
 BillingCycle = Literal["one_time", "monthly", "quarterly", "annual"]
@@ -219,4 +219,68 @@ class FormFieldClassification(BaseModel):
 
 class FormClassifyResponse(BaseModel):
     results: list[FormFieldClassification]
+    powered_by: str = "FastAPI + Gemini Flash"
+
+
+class PageSectionInput(BaseModel):
+    selector: str = Field(..., min_length=1, max_length=500)
+    tag: str = Field(default="p", max_length=24)
+    text: str = Field(..., min_length=1, max_length=400)
+    href: str = Field(default="", max_length=2000)
+    interactive: bool = False
+
+
+class PageLinkInput(BaseModel):
+    selector: str = Field(default="", max_length=500)
+    text: str = Field(default="", max_length=240)
+    href: str = Field(..., min_length=1, max_length=2000)
+    area: str = Field(default="main", max_length=24)
+    visible: bool = True
+
+
+class NavigateRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=400)
+    language: FormLanguageCode = "EN"
+    url: str = Field(default="", max_length=2000)
+    title: str = Field(default="", max_length=300)
+    sections: list[PageSectionInput] = Field(default_factory=list, max_length=200)
+    links: list[PageLinkInput] = Field(default_factory=list, max_length=150)
+    allow_crawl: bool = True
+    visited_urls: list[str] = Field(default_factory=list, max_length=20)
+
+    @field_validator("language", mode="before")
+    @classmethod
+    def _normalize_language(cls, v: object) -> str:
+        if isinstance(v, str):
+            upper = v.strip().upper()
+            if upper in {"EN", "HI", "TA", "TE"}:
+                return upper
+        return "EN"
+
+
+class NavigateMatch(BaseModel):
+    selector: str
+    snippet: str
+    reason: str
+    kind: Literal["content", "link", "action"] = "content"
+    href: str | None = None
+
+
+class LinkedPageResult(BaseModel):
+    url: str
+    title: str
+    snippet: str
+    reason: str
+    target_quote: str = ""
+    source_selector: str = ""
+    needs_browser_visit: bool = False
+    hop_path: list[str] = Field(default_factory=list)
+
+
+class NavigateResponse(BaseModel):
+    summary: str
+    matches: list[NavigateMatch] = Field(default_factory=list)
+    linked_results: list[LinkedPageResult] = Field(default_factory=list)
+    pages_checked: int = 1
+    execution_layer: str = "LAYER_C_DOM"
     powered_by: str = "FastAPI + Gemini Flash"
