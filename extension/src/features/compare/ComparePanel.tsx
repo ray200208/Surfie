@@ -320,15 +320,19 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
       }))
     );
 
-    const { extractions, openedTabIds } = await openAndScanSites(approvedSites, (update) => {
-      setScanProgress((prev) =>
-        prev.map((item) =>
-          item.siteId === update.siteId
-            ? { ...item, step: update.step, done: update.done }
-            : item
-        )
-      );
-    });
+    const { extractions, openedTabIds } = await openAndScanSites(
+      approvedSites,
+      (update) => {
+        setScanProgress((prev) =>
+          prev.map((item) =>
+            item.siteId === update.siteId
+              ? { ...item, step: update.step, done: update.done }
+              : item
+          )
+        );
+      },
+      prompt.trim()
+    );
 
     await finalizeAnalysis(prompt.trim(), category, answers, extractions, openedTabIds);
   };

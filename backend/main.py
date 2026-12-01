@@ -156,12 +156,19 @@ def analyze_compare(req: AnalyzeRequest) -> AnalyzeResponse:
             include_addons=True,
         )
 
+        product_url = raw.get("product_url")
+        resolved_url = (
+            product_url
+            if isinstance(product_url, str) and product_url.startswith(("http://", "https://"))
+            else tab.url
+        )
+
         opt_dict: dict[str, Any] = {
             "id": f"opt-{idx + 1}",
             "tab_id": tab.tab_id,
             "name": raw.get("name") or tab.title[:48] or tab.domain,
             "domain": tab.domain,
-            "url": tab.url,
+            "url": resolved_url,
             "category": req.category,
             "currency": raw.get("currency") or "INR",
             "base_price": raw.get("base_price"),

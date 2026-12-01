@@ -210,7 +210,7 @@ def test_client_http_options(monkeypatch):
     monkeypatch.delenv("GOOGLE_GENAI_USE_VERTEXAI", raising=False)
     client = gemini_service._get_client()
     opts = client._api_client._http_options
-    assert opts.timeout == 20_000
+    assert opts.timeout == 12_000
     assert opts.retry_options is not None
     assert opts.retry_options.attempts == 1
 
@@ -297,3 +297,42 @@ def test_multicriteria_and_personal_dealbreaker_ranking():
     }
     rec_cost = rank_options([cheap_basic, fabric_chair], priority="lowest_cost", max_budget=15000, answers={})
     assert rec_cost["winner_id"] == "opt-cheap"
+
+
+def test_ensure_search_url_rewrites_bare_homepages():
+    import gemini_service
+
+    q = "gaming laptop affordable for student"
+    assert gemini_service._ensure_search_url("https://www.amazon.in/", "amazon.in", q).startswith(
+        "https://www.amazon.in/s?k="
+    )
+    assert gemini_service._ensure_search_url("https://www.flipkart.com", "flipkart.com", q).startswith(
+        "https://www.flipkart.com/search?q="
+    )
+    assert gemini_service._ensure_search_url("https://www.reliancedigital.in/", "reliancedigital.in", q).startswith(
+        "https://www.reliancedigital.in/search?q="
+    )
+    existing = "https://www.amazon.in/s?k=gaming+laptop"
+    assert gemini_service._ensure_search_url(existing, "amazon.in", q) == existing
+
+
+def test_localize_sites_for_india_and_preserve_us():
+    import gemini_service
+    from schemas import SiteCandidate
+
+    sites = [
+        SiteCandidate(id="1", name="Amazon", domain="amazon.com", url="https://www.amazon.com/s?k=laptop", reason="US store", default_selected=True),
+        SiteCandidate(id="2", name="Best Buy", domain="bestbuy.com", url="https://www.bestbuy.com/", reason="US store", default_selected=True),
+        SiteCandidate(id="3", name="Walmart", domain="walmart.com", url="https://www.walmart.com/", reason="US store", default_selected=True),
+    ]
+    gemini_service._localize_sites_for_india(sites, "gaming laptop affordable for student")
+    assert all(s.domain in {"amazon.in", "flipkart.com", "croma.com", "reliancedigital.in", "vijaysales.com"} for s in sites)
+    assert sites[0].domain == "amazon.in"
+    assert sites[0].url.startswith("https://www.amazon.in/s?k=")
+
+    us_sites = [
+        SiteCandidate(id="1", name="Amazon US", domain="amazon.com", url="https://www.amazon.com/", reason="US", default_selected=True),
+    ]
+    gemini_service._localize_sites_for_india(us_sites, "gaming laptop under $800 in USA")
+    assert us_sites[0].domain == "amazon.com"
+    assert us_sites[0].url.startswith("https://www.amazon.com/s?k=")

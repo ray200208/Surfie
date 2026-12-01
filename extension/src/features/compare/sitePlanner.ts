@@ -296,7 +296,55 @@ export function buildLocalClarifyPlan(prompt: string): {
   };
 }
 
-function waitForTabComplete(tabId: number, timeoutMs = 7000): Promise<void> {
+export function ensureSearchUrl(url: string, domain: string, query?: string): string {
+  const cleanedQuery = (query || '').trim();
+  if (!cleanedQuery) return url;
+
+  const nonIndia = /\b(usa|u\.s\.a\.?|united states|usd|uk|britain|gbp|europe|eur|canada|australia)\b|\$/i.test(
+    cleanedQuery
+  );
+  const encoded = encodeURIComponent(cleanedQuery);
+  let raw = (url || '').trim();
+  if (raw && !/^https?:\/\//i.test(raw)) {
+    raw = `https://${raw}`;
+  }
+
+  let host = (domain || '').toLowerCase().replace(/^www\./, '');
+  let path = '';
+  let hasQuery = false;
+  try {
+    const parsed = new URL(raw);
+    host = parsed.hostname.toLowerCase().replace(/^www\./, '') || host;
+    path = parsed.pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
+    hasQuery = Boolean(parsed.search);
+  } catch {
+    // fallback to domain-based search URL
+  }
+
+  if (!nonIndia && host === 'amazon.com') {
+    return `https://www.amazon.in/s?k=${encoded}`;
+  }
+
+  const isBareHomepage =
+    !raw ||
+    (!hasQuery && (path === '' || path === 'home' || path === 'index.html' || path === 'in' || path === 'en'));
+
+  if (!isBareHomepage) return raw;
+
+  if (host.includes('amazon.in')) return `https://www.amazon.in/s?k=${encoded}`;
+  if (host.includes('amazon.')) return `https://www.${host}/s?k=${encoded}`;
+  if (host.includes('flipkart.com')) return `https://www.flipkart.com/search?q=${encoded}`;
+  if (host.includes('croma.com')) return `https://www.croma.com/searchB?q=${encoded}%3Arelevance`;
+  if (host.includes('reliancedigital.in')) return `https://www.reliancedigital.in/search?q=${encoded}`;
+  if (host.includes('vijaysales.com')) return `https://www.vijaysales.com/search/${encoded}`;
+  if (host.includes('myntra.com')) return `https://www.myntra.com/${cleanedQuery.toLowerCase().replace(/\s+/g, '-')}`;
+  if (host.includes('smartprix.com')) return `https://www.google.com/search?q=site:smartprix.com+${encoded}`;
+  if (host.includes('booking.com')) return `https://www.booking.com/searchresults.html?ss=${encoded}`;
+  if (host) return `https://www.google.com/search?q=site:${host}+${encoded}`;
+  return `https://www.google.com/search?q=${encoded}`;
+}
+
+function waitForTabComplete(tabId: number, timeoutMs = 9000): Promise<void> {
   return new Promise((resolve) => {
     let settled = false;
     const finish = () => {
@@ -309,8 +357,8 @@ function waitForTabComplete(tabId: number, timeoutMs = 7000): Promise<void> {
 
     const onUpdated = (updatedId: number, info: { status?: string }) => {
       if (updatedId === tabId && info.status === 'complete') {
-        // Give SPA frameworks a brief moment to paint prices
-        window.setTimeout(finish, 450);
+        // Give SPA frameworks enough time to hydrate & paint product cards
+        window.setTimeout(finish, 1400);
       }
     };
 
@@ -321,21 +369,23 @@ function waitForTabComplete(tabId: number, timeoutMs = 7000): Promise<void> {
 
 export async function openAndScanSites(
   sites: SiteCandidate[],
-  onProgress: (status: { siteId: string; step: string; done: boolean }) => void
+  onProgress: (status: { siteId: string; step: string; done: boolean }) => void,
+  searchQuery?: string
 ): Promise<{ extractions: RawTabExtraction[]; openedTabIds: number[] }> {
   const openedTabIds: number[] = [];
   const extractions: RawTabExtraction[] = [];
 
   for (const site of sites) {
+    const targetUrl = ensureSearchUrl(site.url, site.domain, searchQuery);
     onProgress({ siteId: site.id, step: `Opening ${site.domain}...`, done: false });
-    const created = await chrome.tabs.create({ url: site.url, active: false });
+    const created = await chrome.tabs.create({ url: targetUrl, active: false });
     const tabId = created.id ?? null;
     if (tabId !== null) {
       openedTabIds.push(tabId);
       onProgress({ siteId: site.id, step: `Waiting for ${site.domain} to load...`, done: false });
       await waitForTabComplete(tabId);
       onProgress({ siteId: site.id, step: `Extracting Layer A/C DOM from ${site.domain}...`, done: false });
-      const snap = await extractFromTab(tabId, site.name, site.url);
+      const snap = await extractFromTab(tabId, site.name, targetUrl);
       extractions.push(snap);
     }
     onProgress({ siteId: site.id, step: `Scanned ${site.domain}`, done: true });

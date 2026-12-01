@@ -224,6 +224,120 @@ function extractPageSnapshotInTab(): InjectedPageSnapshot {
     if (detectedPrices.length >= 8) break;
   }
 
+  // Extract structured product listing cards from search/catalog pages (0 tokens)
+  const listingLines: string[] = [];
+  const seenTitles = new Set<string>();
+  const singlePriceRegex = /(?:₹|Rs\.?|INR|\$|USD|€|£)\s*([\d,]+(?:\.\d{1,2})?)/i;
+  const ratingRegex = /(\d(?:\.\d)?)\s*(?:out of 5|\/\s*5|★|stars?)/i;
+  const unavailableRegex =
+    /\b(currently unavailable|out of stock|sold out|temporarily out of stock|coming soon|not available)\b/i;
+
+  const canonicalizeProductUrl = (rawHref: string): string => {
+    if (!rawHref || rawHref.startsWith('#') || rawHref.startsWith('javascript:')) return '';
+    try {
+      const parsed = new URL(rawHref, window.location.href);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+      const host = parsed.hostname.toLowerCase();
+
+      if (host.includes('amazon.')) {
+        const dpMatch = parsed.pathname.match(/\/dp\/([A-Z0-9]{10})/i);
+        if (dpMatch) return `${parsed.origin}/dp/${dpMatch[1].toUpperCase()}`;
+      }
+      if (host.includes('flipkart.com')) {
+        const pid = parsed.searchParams.get('pid');
+        return pid
+          ? `${parsed.origin}${parsed.pathname}?pid=${encodeURIComponent(pid)}`
+          : `${parsed.origin}${parsed.pathname}`;
+      }
+      for (const param of ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'ref', 'lid', 'ssid', 'pf_rd_p', 'pf_rd_r']) {
+        parsed.searchParams.delete(param);
+      }
+      const clean = parsed.toString();
+      return clean.length <= 260 ? clean : '';
+    } catch {
+      return '';
+    }
+  };
+
+  const cardEls = Array.from(
+    document.querySelectorAll(
+      '[data-component-type="s-search-result"], [data-id], [class*="product-card" i], [class*="product-item" i], [class*="productCard" i], [class*="ProductCard" i], [class*="srp" i] li, article'
+    )
+  ).slice(0, 60);
+
+  for (const card of cardEls) {
+    if (listingLines.length >= 8) break;
+    if (!isVisible(card)) continue;
+    const cardText = (card.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!cardText || cardText.length < 15) continue;
+    if (unavailableRegex.test(cardText)) continue;
+    const priceMatch = cardText.match(singlePriceRegex);
+    if (!priceMatch) continue;
+
+    const priceStr = priceMatch[0].trim();
+    const priceNum = Number(priceMatch[1].replace(/,/g, ''));
+    if (!Number.isFinite(priceNum) || priceNum <= 0) continue;
+
+    const titleCandidateEl = card.querySelector(
+      'h2, h3, [class*="title" i], [class*="name" i], a[title], a'
+    );
+    let itemTitle = (
+      titleCandidateEl?.getAttribute('title') ||
+      titleCandidateEl?.textContent ||
+      ''
+    )
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (itemTitle.length < 12 || itemTitle.length > 160) {
+      const anchors = Array.from(card.querySelectorAll('a'));
+      const bestAnchor = anchors.find((a) => {
+        const t = (a.getAttribute('title') || a.textContent || '').replace(/\s+/g, ' ').trim();
+        return t.length >= 12 && t.length <= 160;
+      });
+      itemTitle = (
+        bestAnchor?.getAttribute('title') ||
+        bestAnchor?.textContent ||
+        itemTitle
+      )
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+    if (!itemTitle || itemTitle.length < 8) continue;
+    const normKey = itemTitle.slice(0, 48).toLowerCase();
+    if (seenTitles.has(normKey)) continue;
+    seenTitles.add(normKey);
+
+    const ratingMatch =
+      cardText.match(ratingRegex) ||
+      (card.querySelector('[aria-label*="out of 5" i]')?.getAttribute('aria-label') || '').match(
+        ratingRegex
+      );
+    const ratingStr = ratingMatch ? `${ratingMatch[1]}/5` : '';
+
+    const linkCandidates = Array.from(
+      card.querySelectorAll('a[href*="/dp/"], a[href*="/p/"], h2 a[href], h3 a[href], a[href]')
+    );
+    let itemUrl = '';
+    for (const linkEl of linkCandidates) {
+      const href = linkEl.getAttribute('href') || '';
+      if (href.includes('/sspa/click')) continue;
+      const canonical = canonicalizeProductUrl(href);
+      if (canonical) {
+        itemUrl = canonical;
+        break;
+      }
+    }
+
+    if (!detectedPrices.includes(priceStr)) detectedPrices.push(priceStr);
+    if (!numericPrices.includes(priceNum)) numericPrices.push(priceNum);
+    if (!priceSelector) priceSelector = buildSelector(card);
+
+    const parts = [`${listingLines.length + 1}. ${itemTitle.slice(0, 120)}`, `Price: ${priceStr}`];
+    if (ratingStr) parts.push(`Rating: ${ratingStr}`);
+    if (itemUrl) parts.push(`URL: ${itemUrl}`);
+    listingLines.push(parts.join(' | '));
+  }
+
   // Extract clean visible text from primary content region (skipping nav/header/footer noise)
   const contentRoot =
     document.querySelector('main, article, [role="main"]') || document.body;
@@ -236,7 +350,11 @@ function extractPageSnapshotInTab(): InjectedPageSnapshot {
   if (!rawBody) {
     rawBody = (document.body?.innerText || '').replace(/\s+/g, ' ').trim();
   }
-  const sanitizedText = rawBody.replace(injectionRegex, '[QUARANTINED]').slice(0, 3800);
+  const listingsHeader =
+    listingLines.length > 0 ? `PRODUCT LISTINGS ON PAGE:\n${listingLines.join('\n')}\n\n` : '';
+  const sanitizedText = `${listingsHeader}${rawBody}`
+    .replace(injectionRegex, '[QUARANTINED]')
+    .slice(0, 4200);
 
   // 4. Deterministic Dark-Pattern Scanner (0 tokens)
   const darkPatterns: DarkPatternFlag[] = [];

@@ -139,7 +139,7 @@ export async function checkBackendHealth(baseUrl: string): Promise<BackendHealth
 
 export async function probeBackendGemini(baseUrl: string): Promise<BackendHealth> {
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 15000);
+  const timer = window.setTimeout(() => controller.abort(), 25000);
   try {
     const res = await fetch(`${baseUrl}/health?probe=true`, { signal: controller.signal });
     if (!res.ok) {
