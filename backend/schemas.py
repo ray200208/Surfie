@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 CompareCategory = Literal["product", "service", "travel", "general"]
 BillingCycle = Literal["one_time", "monthly", "quarterly", "annual"]
-ComparePriority = Literal["balanced", "best_specs", "lowest_cost", "fewest_traps"]
+ComparePriority = Literal["balanced", "best_specs", "lowest_cost", "best_rated"]
 
 
 class ScoreBreakdown(BaseModel):

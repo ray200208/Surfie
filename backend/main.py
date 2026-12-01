@@ -51,15 +51,21 @@ def _parse_budget_from_answers(answers: dict[str, str]) -> float | None:
 
 def _parse_priority_from_answers(answers: dict[str, str]) -> str:
     joined = " ".join(answers.values()).lower()
-    if "trap" in joined or "hidden" in joined or "safe" in joined:
-        return "fewest_traps"
+    if (
+        "rating" in joined
+        or "rated" in joined
+        or "reviews" in joined
+        or "trap" in joined
+        or "hidden" in joined
+        or "safe" in joined
+    ):
+        return "best_rated"
     if (
         "spec" in joined
         or "quality" in joined
         or "comfort" in joined
         or "speed" in joined
         or "feature" in joined
-        or "rating" in joined
     ):
         return "best_specs"
     if "cheap" in joined or "lowest" in joined or "budget" in joined or "cost" in joined or "price" in joined:
