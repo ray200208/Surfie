@@ -11,7 +11,7 @@ import { matchOptionByValueOrLabel } from './optionMatch';
 import { parseSpokenDate } from './plainQuestion';
 import type { FocusField as FocusFieldModel, FocusForm, FocusMode, FocusStep } from './types';
 import type { LanguageCode } from '../../../shared/types';
-import { getBackendUrl } from '../../compare/apiClient';
+import { LANGUAGE_META, requestElevenLabsTts } from '../../../shared/voiceClient';
 import FocusField from './FocusField';
 import ReviewCard from './ReviewCard';
 import VoiceButton from './VoiceButton';
@@ -21,6 +21,7 @@ export interface FocusPanelProps {
   form: FocusForm;
   isActive?: boolean;
   initialLanguage?: LanguageCode;
+  onLanguageChange?: (language: LanguageCode) => void;
   jumpToFieldId?: string | null;
   onJumpHandled?: () => void;
   onRefreshOptions?: () => void;
@@ -41,22 +42,11 @@ function isFieldAnswered(field: FocusForm['fields'][number]): boolean {
   return !isBlank(field.value);
 }
 
-function toApiLanguage(lang: LanguageCode): 'en' | 'hi' | 'ta' {
-  if (lang === 'HI') return 'hi';
-  if (lang === 'TA') return 'ta';
-  return 'en';
-}
-
-function toBrowserLocale(lang: LanguageCode): string {
-  if (lang === 'HI') return 'hi-IN';
-  if (lang === 'TA') return 'ta-IN';
-  return 'en-IN';
-}
-
 export default function FocusPanel({
   form,
   isActive = true,
   initialLanguage = 'EN',
+  onLanguageChange,
   jumpToFieldId,
   onJumpHandled,
   onRefreshOptions,
@@ -100,6 +90,10 @@ export default function FocusPanel({
   }, []);
 
   useEffect(() => () => stopAutoRead(), [stopAutoRead]);
+
+  useEffect(() => {
+    setLanguage(initialLanguage);
+  }, [initialLanguage]);
 
   useEffect(() => {
     if (form === lastEmittedFormRef.current) {
@@ -176,30 +170,18 @@ export default function FocusPanel({
         if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
         window.speechSynthesis.cancel();
         const utterance = new SpeechSynthesisUtterance(cleaned);
-        utterance.lang = toBrowserLocale(language);
+        utterance.lang = LANGUAGE_META[language]?.browserLocale ?? 'en-IN';
         utterance.rate = 0.96;
         window.speechSynthesis.speak(utterance);
       };
 
       const controller = new AbortController();
       autoAbortRef.current = controller;
-      const timer = window.setTimeout(() => controller.abort(), 5000);
       try {
-        const baseUrl = (await getBackendUrl()).replace(/\/+$/, '');
-        const res = await fetch(`${baseUrl}/api/tts`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: cleaned, language: toApiLanguage(language) }),
-          signal: controller.signal,
-        });
-        window.clearTimeout(timer);
-        if (!res.ok) {
+        const blob = await requestElevenLabsTts(cleaned, language, controller.signal);
+        if (controller.signal.aborted) return;
+        if (!blob) {
           fallbackSpeak();
-          return;
-        }
-        const blob = await res.blob();
-        if (!blob.size || controller.signal.aborted) {
-          if (!controller.signal.aborted) fallbackSpeak();
           return;
         }
         const url = URL.createObjectURL(blob);
@@ -213,7 +195,6 @@ export default function FocusPanel({
         };
         await audio.play();
       } catch {
-        window.clearTimeout(timer);
         if (!controller.signal.aborted) fallbackSpeak();
       }
     },
@@ -455,7 +436,10 @@ export default function FocusPanel({
             <ReadAloudButton text={stepReadAloudText} language={language} compact />
             <VoiceButton
               language={language}
-              onLanguageChange={setLanguage}
+              onLanguageChange={(next) => {
+                setLanguage(next);
+                onLanguageChange?.(next);
+              }}
               onTranscript={handleVoiceTranscript}
             />
           </div>

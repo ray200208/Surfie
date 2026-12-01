@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Loader2, Square, Volume2 } from 'lucide-react';
 import type { LanguageCode } from '../shared/types';
+import { LANGUAGE_META, requestElevenLabsTts } from '../shared/voiceClient';
 
 interface ReadAloudButtonProps {
   text: string;
@@ -8,33 +9,6 @@ interface ReadAloudButtonProps {
   label?: string;
   compact?: boolean;
   className?: string;
-}
-
-const DEFAULT_TTS_BASE_URL = 'http://127.0.0.1:8000';
-const COMPARE_CONFIG_KEY = 'pandapilot_compare_config_v1';
-
-async function resolveBackendBaseUrl(): Promise<string> {
-  if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-    return new Promise((resolve) => {
-      chrome.storage.local.get([COMPARE_CONFIG_KEY], (res) => {
-        const cfg = res[COMPARE_CONFIG_KEY] as { backendUrl?: string } | undefined;
-        resolve((cfg?.backendUrl || DEFAULT_TTS_BASE_URL).replace(/\/+$/, ''));
-      });
-    });
-  }
-  return DEFAULT_TTS_BASE_URL;
-}
-
-function toApiLanguage(lang?: LanguageCode): 'en' | 'hi' | 'ta' {
-  if (lang === 'HI') return 'hi';
-  if (lang === 'TA') return 'ta';
-  return 'en';
-}
-
-function toBrowserLocale(lang?: LanguageCode): string {
-  if (lang === 'HI') return 'hi-IN';
-  if (lang === 'TA') return 'ta-IN';
-  return 'en-IN';
 }
 
 export const ReadAloudButton: React.FC<ReadAloudButtonProps> = ({
@@ -47,8 +21,11 @@ export const ReadAloudButton: React.FC<ReadAloudButtonProps> = ({
   const [state, setState] = useState<'idle' | 'loading' | 'playing'>('idle');
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const objectUrlRef = useRef<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   const stopPlayback = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current.currentTime = 0;
@@ -73,7 +50,7 @@ export const ReadAloudButton: React.FC<ReadAloudButtonProps> = ({
     }
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(content);
-    utterance.lang = toBrowserLocale(language);
+    utterance.lang = LANGUAGE_META[language]?.browserLocale ?? 'en-IN';
     utterance.rate = 0.98;
     utterance.onend = () => setState('idle');
     utterance.onerror = () => setState('idle');
@@ -91,26 +68,17 @@ export const ReadAloudButton: React.FC<ReadAloudButtonProps> = ({
     }
 
     setState('loading');
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     try {
-      const baseUrl = await resolveBackendBaseUrl();
-      const controller = new AbortController();
-      const timer = window.setTimeout(() => controller.abort(), 6000);
-
-      const res = await fetch(`${baseUrl}/api/tts`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: cleaned, language: toApiLanguage(language) }),
-        signal: controller.signal,
-      });
-      window.clearTimeout(timer);
-
-      if (!res.ok) {
-        speakWithBrowserFallback(cleaned);
+      const blob = await requestElevenLabsTts(cleaned, language, controller.signal);
+      if (controller.signal.aborted) {
+        setState('idle');
         return;
       }
 
-      const blob = await res.blob();
-      if (!blob.size) {
+      if (!blob) {
         speakWithBrowserFallback(cleaned);
         return;
       }
@@ -127,7 +95,11 @@ export const ReadAloudButton: React.FC<ReadAloudButtonProps> = ({
       setState('playing');
       await audio.play();
     } catch {
-      speakWithBrowserFallback(cleaned);
+      if (!controller.signal.aborted) {
+        speakWithBrowserFallback(cleaned);
+      } else {
+        setState('idle');
+      }
     }
   };
 
@@ -135,7 +107,7 @@ export const ReadAloudButton: React.FC<ReadAloudButtonProps> = ({
     <button
       type="button"
       onClick={() => void handleClick()}
-      title={state === 'playing' ? 'Stop reading' : label}
+      title={state === 'playing' ? 'Stop reading' : `${label} (${LANGUAGE_META[language]?.name ?? 'English'})`}
       aria-label={state === 'playing' ? 'Stop reading' : label}
       className={`inline-flex items-center justify-center gap-1 rounded-lg border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40 ${
         state === 'playing'

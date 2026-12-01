@@ -37,6 +37,8 @@ import type { FocusField, FocusForm } from './types';
 interface FocusEntryProps {
   activePersona?: PersonaProfile;
   isActive?: boolean;
+  language?: LanguageCode;
+  onLanguageChange?: (language: LanguageCode) => void;
 }
 
 type CompletionState = {
@@ -47,7 +49,12 @@ type CompletionState = {
 
 const EMPTY_FORM: FocusForm = { id: 'empty', title: '', fields: [], groups: [] };
 
-export default function FocusEntry({ activePersona, isActive = true }: FocusEntryProps) {
+export default function FocusEntry({
+  activePersona,
+  isActive = true,
+  language: externalLanguage = 'EN',
+  onLanguageChange,
+}: FocusEntryProps) {
   const [fillingPersona, setFillingPersona] = useState(activePersona);
   const [view, setView] = useState<'entry' | 'focus' | 'done'>('entry');
   const [activeForm, setActiveForm] = useState<FocusForm | null>(null);
@@ -59,7 +66,18 @@ export default function FocusEntry({ activePersona, isActive = true }: FocusEntr
   const [scanReason, setScanReason] = useState<string | null>(null);
   const [completion, setCompletion] = useState<CompletionState | null>(null);
 
-  const [language, setLanguage] = useState<LanguageCode>('EN');
+  const [language, setLanguage] = useState<LanguageCode>(externalLanguage);
+  const handleLanguageSelect = useCallback(
+    (next: LanguageCode) => {
+      setLanguage(next);
+      onLanguageChange?.(next);
+    },
+    [onLanguageChange]
+  );
+
+  useEffect(() => {
+    setLanguage(externalLanguage);
+  }, [externalLanguage]);
   const [onDeviceOnly, setOnDeviceOnly] = useState(false);
   const [nanoEnabled, setNanoEnabled] = useState(true);
   const [nanoStatus, setNanoStatus] = useState<NanoAvailability>('unavailable');
@@ -344,6 +362,7 @@ export default function FocusEntry({ activePersona, isActive = true }: FocusEntr
           form={activeForm}
           isActive={isActive}
           initialLanguage={language}
+          onLanguageChange={handleLanguageSelect}
           jumpToFieldId={jumpToFieldId}
           onJumpHandled={() => setJumpToFieldId(null)}
           onRefreshOptions={handleRefreshOptions}
@@ -427,7 +446,7 @@ export default function FocusEntry({ activePersona, isActive = true }: FocusEntr
                   key={lang.code}
                   type="button"
                   aria-pressed={language === lang.code}
-                  onClick={() => setLanguage(lang.code)}
+                  onClick={() => handleLanguageSelect(lang.code)}
                   className={`rounded-md px-2 py-0.5 transition cursor-pointer ${
                     language === lang.code
                       ? 'bg-white text-[#331E6D] shadow-xs'

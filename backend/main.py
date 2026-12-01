@@ -24,6 +24,8 @@ from schemas import (
     FormClassifyResponse,
     NormalizedOption,
     RecommendedDecision,
+    SttRequest,
+    SttResponse,
     TtsRequest,
 )
 from true_cost import normalize_option_cost, rank_options
@@ -85,6 +87,7 @@ def health(probe: bool = False) -> dict[str, Any]:
         "geminiConfigured": gemini_service.is_gemini_configured(),
         "serperConfigured": serper_service.is_serper_configured(),
         "elevenlabsConfigured": elevenlabs_service.is_elevenlabs_configured(),
+        "elevenlabsSupportedLanguages": sorted(elevenlabs_service.SUPPORTED_LANGUAGES),
         "keyMode": gemini_service.get_key_mode(),
         "fastModel": gemini_service.FAST_MODEL,
         "proModel": gemini_service.PRO_MODEL,
@@ -100,6 +103,23 @@ def text_to_speech(req: TtsRequest) -> Response:
     try:
         audio_bytes = elevenlabs_service.synthesize_speech(req.text, req.language)
         return Response(content=audio_bytes, media_type="audio/mpeg")
+    except elevenlabs_service.ElevenLabsUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/stt", response_model=SttResponse)
+def speech_to_text(req: SttRequest) -> SttResponse:
+    try:
+        result = elevenlabs_service.transcribe_speech(
+            req.audio_base64,
+            mime_type=req.mime_type,
+            language=req.language,
+        )
+        return SttResponse(
+            text=result["text"] or "",
+            language_code=result.get("language_code"),
+            provider=result.get("provider") or "elevenlabs_scribe",
+        )
     except elevenlabs_service.ElevenLabsUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 

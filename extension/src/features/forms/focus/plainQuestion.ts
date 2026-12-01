@@ -45,6 +45,17 @@ const VAULT_QUESTIONS: Record<LanguageCode, Record<string, string>> = {
     institution: 'உங்கள் கல்லூரி அல்லது பள்ளியின் பெயர் என்ன?',
     dob: 'உங்கள் பிறந்த தேதி என்ன? நாட்காட்டியிலிருந்து தேதியைத் தேர்ந்தெடுக்கவும்.',
   },
+  TE: {
+    fullName: 'మీ పూర్తి పేరు ఏమిటి?',
+    firstName: 'మీ మొదటి పేరు ఏమిటి?',
+    middleName: 'మీ మధ్య పేరు ఏమిటి? (లేకపోతే ఖాళీగా వదిలేయండి)',
+    lastName: 'మీ ఇంటి పేరు ఏమిటి?',
+    email: 'మీ ఈమెయిల్ చిరునామా ఏమిటి?',
+    phone: 'మీ మొబైల్ లేదా ఫోన్ నంబర్ ఏమిటి?',
+    usn: 'మీ విద్యార్థి ఐడి లేదా రోల్ నంబర్ ఏమిటి?',
+    institution: 'మీ కళాశాల, పాఠశాల లేదా సంస్థ పేరు ఏమిటి?',
+    dob: 'మీ పుట్టిన తేదీ ఏమిటి? క్యాలెండర్ నుండి తేదీని ఎంచుకోండి.',
+  },
 };
 
 export function buildPlainQuestion(input: QuestionInput, language: LanguageCode = 'EN'): string {
@@ -54,18 +65,21 @@ export function buildPlainQuestion(input: QuestionInput, language: LanguageCode 
   if (input.isConfirm) {
     if (language === 'HI') return `कृपया पुष्टि करने के लिए "${cleanLabel}" दोबारा दर्ज करें।`;
     if (language === 'TA') return `உறுதிப்படுத்த "${cleanLabel}" மீண்டும் உள்ளிடவும்.`;
+    if (language === 'TE') return `నిర్ధారించడానికి దయచేసి "${cleanLabel}" మళ్లీ నమోదు చేయండి.`;
     return `Please enter "${cleanLabel}" one more time to confirm.`;
   }
 
   if (input.isFollowUp) {
     if (language === 'HI') return `यदि आपने "अन्य" चुना है, तो यहाँ लिखें (वैकल्पिक)।`;
     if (language === 'TA') return `"மற்றவை" என்பதைத் தேர்ந்தெடுத்திருந்தால் இங்கே எழுதவும் (விருப்பமானது).`;
+    if (language === 'TE') return `మీరు "ఇతర" ఎంచుకున్నట్లయితే ఇక్కడ వ్రాయండి (ఐచ్ఛికం).`;
     return 'Only fill this if you chose "Other" above (optional).';
   }
 
   if (input.consent) {
     if (language === 'HI') return `पढ़ें और सहमत होने पर बॉक्स पर टिक करें।`;
     if (language === 'TA') return `படித்து சம்மதித்தால் பெட்டியைத் தேர்ந்தெடுக்கவும்.`;
+    if (language === 'TE') return `జాగ్రత్తగా చదివి, అంగీకరిస్తే బాక్స్‌పై టిక్ చేయండి.`;
     return 'Read carefully and tick the box yourself if you agree.';
   }
 
@@ -87,23 +101,27 @@ export function buildPlainQuestion(input: QuestionInput, language: LanguageCode 
   if (input.inputType === 'select' || input.inputType === 'radio') {
     if (language === 'HI') return `"${cleanLabel}" के लिए सबसे सही विकल्प चुनें।`;
     if (language === 'TA') return `"${cleanLabel}" என்பதற்கு சரியான விருப்பத்தைத் தேர்ந்தெடுக்கவும்.`;
+    if (language === 'TE') return `"${cleanLabel}" కోసం సరైన ఎంపికను ఎంచుకోండి.`;
     return `Choose the option that best matches "${cleanLabel}".`;
   }
 
   if (input.inputType === 'multiselect') {
     if (language === 'HI') return `"${cleanLabel}" के लिए सभी लागू विकल्प चुनें।`;
     if (language === 'TA') return `"${cleanLabel}" என்பதற்கு பொருந்தும் அனைத்தையும் தேர்ந்தெடுக்கவும்.`;
+    if (language === 'TE') return `"${cleanLabel}" కోసం వర్తించే అన్ని ఎంపికలను ఎంచుకోండి.`;
     return `Pick all options that apply for "${cleanLabel}".`;
   }
 
   if (input.inputType === 'checkbox') {
     if (language === 'HI') return `क्या यह लागू होता है: "${cleanLabel}"?`;
     if (language === 'TA') return `இது பொருந்துமா: "${cleanLabel}"?`;
+    if (language === 'TE') return `ఇది వర్తిస్తుందా: "${cleanLabel}"?`;
     return `Tick if this applies: "${cleanLabel}".`;
   }
 
   if (language === 'HI') return `कृपया "${cleanLabel}" दर्ज करें।`;
   if (language === 'TA') return `தயவுசெய்து "${cleanLabel}" உள்ளிடவும்.`;
+  if (language === 'TE') return `దయచేసి "${cleanLabel}" నమోదు చేయండి.`;
   return `Enter your ${cleanLabel.toLowerCase()}.`;
 }
 

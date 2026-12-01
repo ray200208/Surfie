@@ -20,7 +20,10 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { ExecutionLayer } from '../../shared/types';
+import type { ExecutionLayer, LanguageCode } from '../../shared/types';
+import { LANGUAGE_META } from '../../shared/voiceClient';
+import { ReadAloudButton } from '../../sidepanel/ReadAloudButton';
+import { VoiceInputButton } from '../../sidepanel/VoiceInputButton';
 import {
   checkBackendHealth,
   clearCompareHistory,
@@ -69,6 +72,9 @@ import {
 } from './trueCostEngine';
 
 interface ComparePanelProps {
+  language?: LanguageCode;
+  incomingPrompt?: string | null;
+  onConsumeIncomingPrompt?: () => void;
   onLayerChange: (layer: ExecutionLayer) => void;
   onBusyChange?: (busy: boolean) => void;
 }
@@ -99,9 +105,16 @@ interface ScanProgressItem {
   done: boolean;
 }
 
-export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBusyChange }) => {
+export const ComparePanel: React.FC<ComparePanelProps> = ({
+  language = 'EN',
+  incomingPrompt,
+  onConsumeIncomingPrompt,
+  onLayerChange,
+  onBusyChange,
+}) => {
   const [entryMode, setEntryMode] = useState<CompareEntryMode>('ask');
   const [flowStep, setFlowStep] = useState<CompareFlowStep>('input');
+  const [voiceStatus, setVoiceStatus] = useState<string | null>(null);
 
   // Backend status & settings
   const [backendUrl, setBackendUrl] = useState(DEFAULT_BACKEND_URL);
@@ -154,6 +167,14 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
   useEffect(() => {
     onBusyChange?.(busyMessage !== null || flowStep === 'scanning');
   }, [busyMessage, flowStep, onBusyChange]);
+
+  useEffect(() => {
+    if (!incomingPrompt?.trim()) return;
+    setPrompt(incomingPrompt.trim());
+    setEntryMode('ask');
+    setFlowStep('input');
+    onConsumeIncomingPrompt?.();
+  }, [incomingPrompt, onConsumeIncomingPrompt]);
 
   const loadOpenTabs = useCallback(() => {
     if (typeof chrome === 'undefined' || !chrome.tabs?.query) return;
@@ -909,23 +930,42 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
         >
           <div>
             <span className="text-[10px] font-bold uppercase tracking-wider text-[#331E6D]">
-              Mode 2 • Guided Visual Whiteboard
+              Compare
             </span>
             <h2 className="text-sm font-extrabold text-[#1E1B4B] mt-0.5">
               What do you want to compare?
             </h2>
             <p className="text-[11px] text-[#475569] mt-0.5">
-              Products, broadband/SaaS services, or travel plans — PandaPilot asks quick questions, scans approved sites, and recommends the winner.
+              Products, broadband/SaaS plans, or travel — Surfie asks quick questions, scans top picks, and recommends the winner.
             </p>
           </div>
 
-          <textarea
-            rows={3}
-            value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
-            placeholder="e.g., Compare ANC headphones under ₹15,000 for coding & travel"
-            className="w-full rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] p-2.5 text-xs text-[#1E1B4B] placeholder:text-[#94A3B8] focus:border-[#331E6D] focus:bg-white focus:outline-none resize-none"
-          />
+          <div className="space-y-1.5">
+            <div className="relative">
+              <textarea
+                rows={3}
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+                placeholder={
+                  language === 'EN'
+                    ? 'e.g., Compare ANC headphones under ₹15,000 for coding & travel'
+                    : LANGUAGE_META[language]?.placeholder
+                }
+                className="w-full rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] p-2.5 pr-11 text-xs text-[#1E1B4B] placeholder:text-[#94A3B8] focus:border-[#331E6D] focus:bg-white focus:outline-none resize-none"
+              />
+              <div className="absolute right-2 bottom-2">
+                <VoiceInputButton
+                  language={language}
+                  compact
+                  onTranscript={(text) => setPrompt((prev) => (prev ? `${prev} ${text}` : text))}
+                  onStatusChange={setVoiceStatus}
+                />
+              </div>
+            </div>
+            {voiceStatus && (
+              <p className="text-[10px] font-medium text-[#331E6D] px-1 truncate">{voiceStatus}</p>
+            )}
+          </div>
 
           <button
             type="submit"
@@ -1272,16 +1312,27 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
                 )}
               </div>
 
-              {winnerOption && (
-                <div className="text-right shrink-0">
-                  <div className="text-[10px] font-semibold uppercase text-[#64748B]">
-                    Base Price
+              <div className="flex items-start gap-2 shrink-0">
+                {winnerOption && (
+                  <div className="text-right">
+                    <div className="text-[10px] font-semibold uppercase text-[#64748B]">
+                      Base Price
+                    </div>
+                    <div className="text-base font-extrabold text-[#059669]">
+                      {formatMoney(winnerOption.basePrice, winnerOption.currency)}
+                    </div>
                   </div>
-                  <div className="text-base font-extrabold text-[#059669]">
-                    {formatMoney(winnerOption.basePrice, winnerOption.currency)}
-                  </div>
-                </div>
-              )}
+                )}
+                <ReadAloudButton
+                  text={
+                    winnerOption
+                      ? `Top match: ${winnerOption.name}, ${formatMoney(winnerOption.basePrice, winnerOption.currency)}. ${session.recommendation.rationale.slice(0, 2).join(' ')}`
+                      : `${session.recommendation.headline}. ${session.recommendation.rationale.slice(0, 2).join(' ')}`
+                  }
+                  language={language}
+                  compact
+                />
+              </div>
             </div>
 
             {winnerOption?.scores && (

@@ -24,12 +24,14 @@ import { DAILY_BRIEFING_ID, getVaultState } from '../../shared/storage';
 import type {
   DailyBriefingData,
   ExecutionLayer,
+  LanguageCode,
   ScheduleKind,
   WorkflowRecipe,
   WorkflowSchedule,
   WorkflowStep,
 } from '../../shared/types';
 import { ReadAloudButton } from '../../sidepanel/ReadAloudButton';
+import { VoiceInputButton } from '../../sidepanel/VoiceInputButton';
 import {
   DAY_LABELS,
   clearPendingTrigger,
@@ -70,6 +72,7 @@ import {
 } from './replayEngine';
 
 interface ReplayPanelProps {
+  language?: LanguageCode;
   onLayerChange: (layer: ExecutionLayer) => void;
   onReplayingChange?: (replaying: boolean) => void;
 }
@@ -80,7 +83,12 @@ const VISIBLE_QUICK_APPS = MESSAGING_APPS.filter((a) =>
   ['gmail', 'linkedin', 'instagram', 'gchat'].includes(a.id)
 );
 
-export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onReplayingChange }) => {
+export const ReplayPanel: React.FC<ReplayPanelProps> = ({
+  language = 'EN',
+  onLayerChange,
+  onReplayingChange,
+}) => {
+  const [quickVoiceStatus, setQuickVoiceStatus] = useState<string | null>(null);
   const [workflows, setWorkflows] = useState<WorkflowRecipe[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
@@ -747,7 +755,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
         <div className="flex items-start justify-between gap-2">
           <div>
             <span className="text-[10px] font-bold uppercase tracking-wider text-[#331E6D]">
-              Mode 4 • Cached Replay
+              Automated Tasks
             </span>
             <h2 className="text-sm font-bold text-[#1E1B4B] mt-0.5">Saved Local Workflows</h2>
           </div>
@@ -813,14 +821,29 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
                   className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D]"
                 />
               )}
-              <textarea
-                rows={3}
-                disabled={isReplaying}
-                value={quickMsg}
-                onChange={(e) => setQuickMsg(e.target.value)}
-                placeholder="Message (supports multiple lines / paragraphs)"
-                className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D] resize-y"
-              />
+              <div className="space-y-1">
+                <div className="flex items-start gap-1.5">
+                  <textarea
+                    rows={3}
+                    disabled={isReplaying}
+                    value={quickMsg}
+                    onChange={(e) => setQuickMsg(e.target.value)}
+                    placeholder="Message (supports multiple lines / paragraphs)"
+                    className="flex-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D] resize-y"
+                  />
+                  <VoiceInputButton
+                    language={language}
+                    compact
+                    onTranscript={(text) => setQuickMsg((prev) => (prev ? `${prev} ${text}` : text))}
+                    onStatusChange={setQuickVoiceStatus}
+                  />
+                </div>
+                {quickVoiceStatus && (
+                  <p className="text-[10px] font-medium text-[#331E6D] px-0.5 truncate">
+                    {quickVoiceStatus}
+                  </p>
+                )}
+              </div>
               <input
                 type="text"
                 disabled={isReplaying}
@@ -1528,6 +1551,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
               </div>
               <ReadAloudButton
                 text={`Safety Gate confirmation required. High-stakes action: ${pendingConfirm.expectedLabel}. Confirm to execute or cancel to stop.`}
+                language={language}
                 compact
               />
             </div>
@@ -1552,12 +1576,13 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
 
         {replayResult && !isReplaying && (
           <div
-            className={`rounded-lg border px-3 py-2 text-[11px] font-medium ${replayResult.ok
+            className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[11px] font-medium ${replayResult.ok
               ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#065F46]'
               : 'border-[#FCA5A5] bg-[#FEF2F2] text-[#B91C1C]'
               }`}
           >
-            {replayResult.msg}
+            <span className="min-w-0 flex-1">{replayResult.msg}</span>
+            <ReadAloudButton text={replayResult.msg} language={language} compact />
           </div>
         )}
 

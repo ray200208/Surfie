@@ -9,4 +9,5 @@ export const FOCUS_LANGUAGES: { code: LanguageCode; label: string }[] = [
   { code: 'EN', label: 'English' },
   { code: 'HI', label: 'Hindi' },
   { code: 'TA', label: 'Tamil' },
+  { code: 'TE', label: 'Telugu' },
 ];

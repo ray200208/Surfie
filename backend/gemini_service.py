@@ -854,6 +854,7 @@ _LANGUAGE_NAMES = {
     "EN": "English",
     "HI": "Hindi (Devanagari script)",
     "TA": "Tamil (Tamil script)",
+    "TE": "Telugu (Telugu script)",
 }
 
 

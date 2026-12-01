@@ -171,11 +171,23 @@ class AnalyzeResponse(BaseModel):
 
 class TtsRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=1200)
-    language: Literal["en", "hi", "ta"] | None = None
+    language: Literal["en", "hi", "ta", "te"] | None = None
+
+
+class SttRequest(BaseModel):
+    audio_base64: str = Field(..., min_length=16)
+    mime_type: str = Field(default="audio/webm", max_length=80)
+    language: Literal["en", "hi", "ta", "te"] | None = None
+
+
+class SttResponse(BaseModel):
+    text: str
+    language_code: str | None = None
+    provider: str = "elevenlabs_scribe"
 
 
 FormVaultKey = Literal["fullName", "email", "phone", "institution", "usn", "none"]
-FormLanguageCode = Literal["EN", "HI", "TA"]
+FormLanguageCode = Literal["EN", "HI", "TA", "TE"]
 
 
 class FormFieldMetadataInput(BaseModel):
