@@ -100,6 +100,7 @@ class DiscoverResponse(BaseModel):
     normalized_goal: str
     products: list[ProductCandidate]
     weights: DynamicWeights
+    min_budget: float | None = None
     max_budget: float | None = None
     search_provider: str = "Gemini Search Grounding"
     powered_by: str = "FastAPI + Gemini Flash"

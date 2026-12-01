@@ -369,26 +369,68 @@ function waitForTabComplete(tabId: number, timeoutMs = 9000): Promise<void> {
   });
 }
 
-export function extractMaxBudget(prompt: string, answers?: Record<string, string>): number | null {
-  const sources = [answers?.budget || '', prompt || '', ...Object.values(answers || {})];
+function parseBudgetAmount(numStr: string, unit?: string): number | null {
+  const val = Number(numStr.replace(/,/g, ''));
+  if (!Number.isFinite(val) || val <= 0) return null;
+  const u = (unit || '').trim().toLowerCase();
+  if (u === 'k') return val * 1000;
+  if (u.startsWith('lac') || u.startsWith('lakh')) return val * 100000;
+  return val;
+}
+
+export function extractBudgetRange(
+  prompt: string,
+  answers?: Record<string, string>
+): { minBudget: number | null; maxBudget: number | null } {
+  const sources = [prompt || '', answers?.budget || '', ...Object.values(answers || {})];
+  const rangeRe =
+    /(?:₹|rs\.?|inr|\$)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k|lakh|lac|lakhs|lacs)?\s*(?:-|–|—|to)\s*(?:₹|rs\.?|inr|\$)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k|lakh|lac|lakhs|lacs)?/i;
+  const upperRe =
+    /(?:under|below|max|upto|up to|within|<=|budget[^\d]{0,12})\s*(?:₹|rs\.?|inr|\$)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k|lakh|lac|lakhs|lacs)?/i;
+  const lowerRe =
+    /(?:above|over|min|minimum|>=)\s*(?:₹|rs\.?|inr|\$)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k|lakh|lac|lakhs|lacs)?/i;
+
   for (const src of sources) {
     if (!src) continue;
-    const capMatch = src.match(
-      /(?:under|below|max|upto|up to|within|<=|budget[^\d]{0,12})\s*(?:₹|rs\.?|inr|\$)?\s*([\d,]{3,7})/i
-    );
-    if (capMatch) {
-      const val = Number(capMatch[1].replace(/,/g, ''));
-      if (Number.isFinite(val) && val > 0) return val;
+    const rm = src.match(rangeRe);
+    if (rm) {
+      let leftUnit = rm[2];
+      const rightUnit = rm[4];
+      if (!leftUnit && rightUnit && Number(rm[1].replace(/,/g, '')) < 1000) {
+        leftUnit = rightUnit;
+      }
+      const low = parseBudgetAmount(rm[1], leftUnit);
+      const high = parseBudgetAmount(rm[3], rightUnit);
+      if (low && high && low <= high) {
+        return { minBudget: low, maxBudget: high };
+      }
+    }
+    const um = src.match(upperRe);
+    if (um) {
+      const high = parseBudgetAmount(um[1], um[2]);
+      if (high) return { minBudget: null, maxBudget: high };
+    }
+    const lm = src.match(lowerRe);
+    if (lm) {
+      const low = parseBudgetAmount(lm[1], lm[2]);
+      if (low) return { minBudget: low, maxBudget: null };
     }
   }
+
   if (answers?.budget) {
-    const plain = answers.budget.match(/(?:₹|rs\.?|inr|\$)?\s*([\d,]{3,7})/i);
+    const plain = answers.budget.match(
+      /(?:₹|rs\.?|inr|\$)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k|lakh|lac|lakhs|lacs)?/i
+    );
     if (plain) {
-      const val = Number(plain[1].replace(/,/g, ''));
-      if (Number.isFinite(val) && val > 0) return val;
+      const val = parseBudgetAmount(plain[1], plain[2]);
+      if (val && val >= 100) return { minBudget: null, maxBudget: val };
     }
   }
-  return null;
+  return { minBudget: null, maxBudget: null };
+}
+
+export function extractMaxBudget(prompt: string, answers?: Record<string, string>): number | null {
+  return extractBudgetRange(prompt, answers).maxBudget;
 }
 
 function pickBestListing(
@@ -442,8 +484,16 @@ export async function openAndScanSites(
   onProgress: (status: { siteId: string; step: string; done: boolean }) => void,
   searchQuery?: string,
   fallbackSites: SiteCandidate[] = [],
-  maxBudget?: number | null
+  budgetArg?: { minBudget?: number | null; maxBudget?: number | null } | number | null
 ): Promise<{ extractions: RawTabExtraction[]; openedTabIds: number[]; skipped: SkippedSite[] }> {
+  const minBudget =
+    typeof budgetArg === 'object' && budgetArg !== null ? (budgetArg.minBudget ?? null) : null;
+  const maxBudget =
+    typeof budgetArg === 'number'
+      ? budgetArg
+      : typeof budgetArg === 'object' && budgetArg !== null
+        ? (budgetArg.maxBudget ?? null)
+        : null;
   const openedTabIds: number[] = [];
   const extractions: RawTabExtraction[] = [];
   const skipped: SkippedSite[] = [];
@@ -503,16 +553,37 @@ export async function openAndScanSites(
     return { snap, targetUrl, tabId };
   };
 
+  const isPriceOutOfRange = (snap: RawTabExtraction | null): boolean => {
+    if (!snap || snap.numericPrices.length === 0) return false;
+    const p = snap.numericPrices[0];
+    if (maxBudget && maxBudget > 0 && p > maxBudget * 1.25) return true;
+    if (minBudget && minBudget > 0 && p < minBudget * 0.75) return true;
+    return false;
+  };
+
+  const budgetDistance = (snap: RawTabExtraction | null): number => {
+    if (!snap || snap.numericPrices.length === 0) return Number.POSITIVE_INFINITY;
+    const p = snap.numericPrices[0];
+    if (minBudget && p < minBudget) return minBudget - p;
+    if (maxBudget && p > maxBudget) return p - maxBudget;
+    return 0;
+  };
+
   const scanSite = async (
     site: SiteCandidate
   ): Promise<{ snap: RawTabExtraction | null; targetUrl: string; tabId: number | null }> => {
     let result = await scanUrlForCandidate(site, site.url, site.domain);
-    if (
-      (!result.snap ||
-        result.snap.scanStatus === 'blocked_popup' ||
-        result.snap.scanStatus === 'error') &&
-      site.fallbackUrls?.length
-    ) {
+    const needsFallback =
+      !result.snap ||
+      result.snap.scanStatus === 'blocked_popup' ||
+      result.snap.scanStatus === 'error' ||
+      isPriceOutOfRange(result.snap);
+
+    if (needsFallback && site.fallbackUrls?.length) {
+      const primaryOk =
+        result.snap &&
+        result.snap.scanStatus !== 'blocked_popup' &&
+        result.snap.scanStatus !== 'error';
       for (const altUrl of site.fallbackUrls) {
         let altDomain = site.domain;
         try {
@@ -522,7 +593,9 @@ export async function openAndScanSites(
         }
         onProgress({
           siteId: site.id,
-          step: `Trying alternate store (${altDomain}) for ${site.name.slice(0, 24)}...`,
+          step: primaryOk
+            ? `Price out of range on ${site.domain}; checking ${altDomain}...`
+            : `Trying alternate store (${altDomain}) for ${site.name.slice(0, 24)}...`,
           done: false,
         });
         const altRes = await scanUrlForCandidate(site, altUrl, altDomain);
@@ -531,9 +604,13 @@ export async function openAndScanSites(
           altRes.snap.scanStatus !== 'blocked_popup' &&
           altRes.snap.scanStatus !== 'error'
         ) {
-          return altRes;
+          if (!primaryOk || budgetDistance(altRes.snap) < budgetDistance(result.snap)) {
+            return altRes;
+          }
         }
-        result = altRes;
+        if (!primaryOk) {
+          result = altRes;
+        }
       }
     }
     return result;

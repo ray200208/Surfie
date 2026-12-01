@@ -233,7 +233,9 @@ def analyze_compare(req: AnalyzeRequest) -> AnalyzeResponse:
         options_as_dicts.append(opt_dict)
 
     priority = _parse_priority_from_answers(req.answers)
-    max_budget = _parse_budget_from_answers(req.answers)
+    _, max_budget = gemini_service._extract_budget_range(req.prompt, req.answers)
+    if max_budget is None:
+        max_budget = _parse_budget_from_answers(req.answers)
     dyn_weights = req.dynamic_weights.model_dump() if req.dynamic_weights else None
     rec = rank_options(
         options_as_dicts,

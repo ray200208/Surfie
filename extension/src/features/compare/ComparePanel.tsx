@@ -55,7 +55,7 @@ import { DEMO_SCENARIOS } from './demoScenarios';
 import {
   closeScannedTabs,
   detectCategory,
-  extractMaxBudget,
+  extractBudgetRange,
   openAndScanSites,
 } from './sitePlanner';
 import { extractFromTab, jumpAndHighlightTab } from './tabExtractor';
@@ -423,7 +423,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
       },
       prompt.trim(),
       sites,
-      extractMaxBudget(prompt, answers)
+      extractBudgetRange(prompt, answers)
     );
 
     await finalizeAnalysis(prompt.trim(), category, answers, extractions, openedTabIds, skipped);

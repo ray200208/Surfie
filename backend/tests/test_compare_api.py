@@ -394,7 +394,7 @@ def test_discover_endpoint_with_mocked_serper_and_gemini(monkeypatch):
     monkeypatch.setattr(
         serper_service,
         "discover_shopping_candidates",
-        lambda query, max_budget=None, gl="in": [
+        lambda query, max_budget=None, gl="in", **kwargs: [
             {"title": "Wakefit Albus Chair", "price": 5499.0, "price_text": "₹5,499", "merchant": "Amazon", "link": "https://www.amazon.in/dp/B01", "rating": 4.4, "rating_count": 320},
             {"title": "Green Soul Vienna Chair", "price": 5799.0, "price_text": "₹5,799", "merchant": "Wakefit", "link": "https://www.greensoul.online/p/vienna", "rating": 4.5, "rating_count": 210},
             {"title": "Cellbell Desire C104", "price": 4699.0, "price_text": "₹4,699", "merchant": "Amazon", "link": "https://www.amazon.in/dp/B03", "rating": 4.2, "rating_count": 500},
@@ -403,7 +403,7 @@ def test_discover_endpoint_with_mocked_serper_and_gemini(monkeypatch):
     monkeypatch.setattr(
         serper_service,
         "resolve_product_urls",
-        lambda name, max_budget=None, gl="in", category="product": {
+        lambda name, max_budget=None, gl="in", category="product", **kwargs: {
             "primary_url": f"https://www.amazon.in/dp/{name[:4].upper()}123456",
             "fallback_urls": [f"https://www.croma.com/p/{name[:4].lower()}"],
             "domain": "amazon.in",
@@ -479,3 +479,79 @@ def test_rank_options_honors_custom_dynamic_weights():
     spec_weights = {"value": 0.05, "specs": 0.70, "fit": 0.15, "trust": 0.10, "reason": "Heavy spec priority"}
     rec_spec = rank_options([cheap_low_spec, pricey_high_spec], priority="balanced", dynamic_weights=spec_weights)
     assert rec_spec["winner_id"] == "opt-pro"
+
+
+def test_budget_range_parsing_k_and_lakh():
+    import gemini_service
+
+    assert gemini_service._extract_budget_range("grey gaming laptop in 60-80k range", {}) == (60000.0, 80000.0)
+    assert gemini_service._extract_budget_range("gaming laptop under 1.2 lakh", {}) == (None, 120000.0)
+    assert gemini_service._extract_budget_range("gaming laptop 1-1.5 lakh", {}) == (100000.0, 150000.0)
+
+
+def test_serper_strict_range_filtering_and_price_penalized_urls(monkeypatch):
+    import serper_service
+
+    monkeypatch.setattr(
+        serper_service,
+        "search_shopping",
+        lambda q, gl="in", num=20: [
+            {"title": "Budget Office Laptop", "price": 42000.0, "price_text": "₹42,000", "merchant": "Amazon", "link": "https://www.amazon.in/dp/B1", "rating": 4.0, "rating_count": 10},
+            {"title": "ASUS TUF A15 Grey RTX 3050", "price": 68990.0, "price_text": "₹68,990", "merchant": "Amazon", "link": "https://www.amazon.in/dp/B2", "rating": 4.5, "rating_count": 200},
+            {"title": "Lenovo LOQ Grey RTX 4050", "price": 76990.0, "price_text": "₹76,990", "merchant": "Croma", "link": "https://www.croma.com/p/loq", "rating": 4.6, "rating_count": 90},
+            {"title": "ROG Strix Flagship", "price": 129990.0, "price_text": "₹1,29,990", "merchant": "Amazon", "link": "https://www.amazon.in/dp/B4", "rating": 4.8, "rating_count": 50},
+        ],
+    )
+    cands = serper_service.discover_shopping_candidates(
+        "grey gaming laptop in 60-80k range",
+        min_budget=60000.0,
+        max_budget=80000.0,
+        gl="in",
+    )
+    titles = [c["title"] for c in cands]
+    assert "ASUS TUF A15 Grey RTX 3050" in titles
+    assert "Lenovo LOQ Grey RTX 4050" in titles
+    assert "Budget Office Laptop" not in titles
+    assert "ROG Strix Flagship" not in titles
+
+    monkeypatch.setenv("SERPER_API_KEY", "test-serper-key")
+
+    class FakeResp:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "organic": [
+                    {
+                        "title": "HP Victus i7 RTX 4060",
+                        "link": "https://www.amazon.in/dp/B0FLAGSHIP",
+                        "snippet": "Buy HP Victus for ₹1,19,990 with 16GB RAM",
+                    },
+                    {
+                        "title": "HP Victus Ryzen 5 RTX 3050",
+                        "link": "https://www.croma.com/p/victus-68k",
+                        "snippet": "HP Victus Gaming Laptop ₹68,990",
+                    },
+                ]
+            }
+
+    monkeypatch.setattr(serper_service.httpx, "post", lambda *a, **kw: FakeResp())
+    resolved = serper_service.resolve_product_urls(
+        "HP Victus",
+        min_budget=60000.0,
+        max_budget=80000.0,
+        estimated_price=68990.0,
+        gl="in",
+    )
+    assert resolved["primary_url"] == "https://www.croma.com/p/victus-68k"
+
+    pref = serper_service.resolve_product_urls(
+        "HP Victus",
+        min_budget=60000.0,
+        max_budget=80000.0,
+        preferred_url="https://www.amazon.in/dp/B0EXACTSKU",
+        gl="in",
+    )
+    assert pref["primary_url"] == "https://www.amazon.in/dp/B0EXACTSKU"
+    assert "https://www.croma.com/p/victus-68k" in pref["fallback_urls"]

@@ -499,6 +499,7 @@ def extract_options_from_tabs(req: AnalyzeRequest) -> tuple[str, list[dict], str
 
 class _RawProductPick(BaseModel):
     id: str
+    candidate_index: int | None = None
     name: str
     brand: str = ""
     reason: str
@@ -513,33 +514,78 @@ class _DiscoverModelOutput(BaseModel):
     products: list[_RawProductPick]
 
 
-def _extract_max_budget(prompt: str, answers: dict[str, str]) -> float | None:
-    sources = [answers.get("budget", ""), prompt, *answers.values()]
+def _parse_amount(num_str: str, unit: str | None) -> float | None:
+    try:
+        val = float(num_str.replace(",", ""))
+    except ValueError:
+        return None
+    u = (unit or "").strip().lower()
+    if u == "k":
+        val *= 1000.0
+    elif u.startswith("lac") or u.startswith("lakh"):
+        val *= 100000.0
+    return val if val > 0 else None
+
+
+def _extract_budget_range(prompt: str, answers: dict[str, str]) -> tuple[float | None, float | None]:
+    sources = [prompt, answers.get("budget", ""), *answers.values()]
+    range_re = re.compile(
+        r"(?:₹|rs\.?|inr|\$)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k|lakh|lac|lakhs|lacs)?\s*(?:-|–|—|to)\s*(?:₹|rs\.?|inr|\$)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k|lakh|lac|lakhs|lacs)?",
+        flags=re.IGNORECASE,
+    )
+    upper_re = re.compile(
+        r"(?:under|below|max|upto|up to|within|<=|budget[^\d]{0,12})\s*(?:₹|rs\.?|inr|\$)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k|lakh|lac|lakhs|lacs)?",
+        flags=re.IGNORECASE,
+    )
+    lower_re = re.compile(
+        r"(?:above|over|min|minimum|>=)\s*(?:₹|rs\.?|inr|\$)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k|lakh|lac|lakhs|lacs)?",
+        flags=re.IGNORECASE,
+    )
+
     for src in sources:
         if not src:
             continue
-        cap = re.search(
-            r"(?:under|below|max|upto|up to|within|<=|budget[^\d]{0,12})\s*(?:₹|rs\.?|inr|\$)?\s*([\d,]{3,7})",
-            src,
+        rm = range_re.search(src)
+        if rm:
+            left_num, left_unit, right_num, right_unit = rm.groups()
+            if not left_unit and right_unit:
+                try:
+                    if float(left_num.replace(",", "")) < 1000:
+                        left_unit = right_unit
+                except ValueError:
+                    pass
+            low = _parse_amount(left_num, left_unit)
+            high = _parse_amount(right_num, right_unit)
+            if low and high and low <= high:
+                return low, high
+
+        um = upper_re.search(src)
+        if um:
+            high = _parse_amount(um.group(1), um.group(2))
+            if high:
+                return None, high
+
+        lm = lower_re.search(src)
+        if lm:
+            low = _parse_amount(lm.group(1), lm.group(2))
+            if low:
+                return low, None
+
+    if answers.get("budget"):
+        plain = re.search(
+            r"(?:₹|rs\.?|inr|\$)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k|lakh|lac|lakhs|lacs)?",
+            answers["budget"],
             flags=re.IGNORECASE,
         )
-        if cap:
-            try:
-                val = float(cap.group(1).replace(",", ""))
-                if val > 0:
-                    return val
-            except ValueError:
-                pass
-    if answers.get("budget"):
-        plain = re.search(r"(?:₹|rs\.?|inr|\$)?\s*([\d,]{3,7})", answers["budget"], flags=re.IGNORECASE)
         if plain:
-            try:
-                val = float(plain.group(1).replace(",", ""))
-                if val > 0:
-                    return val
-            except ValueError:
-                pass
-    return None
+            val = _parse_amount(plain.group(1), plain.group(2))
+            if val and val >= 100:
+                return None, val
+    return None, None
+
+
+def _extract_max_budget(prompt: str, answers: dict[str, str]) -> float | None:
+    return _extract_budget_range(prompt, answers)[1]
 
 
 def _derive_fallback_weights(prompt: str, answers: dict[str, str]) -> DynamicWeights:
@@ -583,12 +629,20 @@ def _discover_with_google_search_grounding(
     answers: dict[str, str],
     max_budget: float | None,
     gl: str,
+    min_budget: float | None = None,
 ) -> tuple[str, list[dict[str, str]], str]:
     """Run Gemini with Google Search Grounding (no response_mime_type) to gather live web options & URLs."""
     from google.genai import types
 
     region = "United States (USD)" if gl == "us" else "India (INR ₹)"
-    budget_line = f"Strict max budget: {max_budget}. " if max_budget else ""
+    if min_budget and max_budget:
+        budget_line = f"Strict price range: {min_budget} to {max_budget}. "
+    elif max_budget:
+        budget_line = f"Strict max budget: {max_budget}. "
+    elif min_budget:
+        budget_line = f"Strict min budget: {min_budget}. "
+    else:
+        budget_line = ""
     search_prompt = (
         f"Find 5 specific, real, currently available {category} options in {region} matching:\n"
         f"Goal: {prompt}\n"
@@ -657,7 +711,7 @@ def discover_products(req: DiscoverRequest) -> DiscoverResponse:
     """Product-first discovery: derive dynamic weights, shortlist 5 real products, and resolve live store URLs."""
     from google.genai import types
 
-    max_budget = _extract_max_budget(req.prompt, req.answers)
+    min_budget, max_budget = _extract_budget_range(req.prompt, req.answers)
     gl = "us" if _is_non_india_query(f"{req.prompt} {' '.join(req.answers.values())}") else "in"
     currency = "USD" if gl == "us" else "INR"
     serper_active = serper_service.is_serper_configured()
@@ -665,7 +719,7 @@ def discover_products(req: DiscoverRequest) -> DiscoverResponse:
     serper_candidates: list[dict[str, Any]] = []
     if serper_active and req.category in ("product", "general"):
         serper_candidates = serper_service.discover_shopping_candidates(
-            req.prompt, max_budget=max_budget, gl=gl
+            req.prompt, max_budget=max_budget, gl=gl, min_budget=min_budget
         )
 
     grounding_notes = ""
@@ -674,7 +728,7 @@ def discover_products(req: DiscoverRequest) -> DiscoverResponse:
     if len(serper_candidates) < 3:
         try:
             grounding_notes, grounded_urls, _ = _discover_with_google_search_grounding(
-                req.prompt, req.category, req.answers, max_budget, gl
+                req.prompt, req.category, req.answers, max_budget, gl, min_budget=min_budget
             )
             used_search_grounding = True
         except Exception:
@@ -686,18 +740,20 @@ def discover_products(req: DiscoverRequest) -> DiscoverResponse:
         "1) Derive dynamic ranking weights (`value`, `specs`, `fit`, `trust`, summing to 1.0) plus a concise 1-sentence `reason` "
         "reflecting what matters most in the user's prompt & answers (e.g., strict low price -> higher `value`; ergonomics/material/avoidances -> higher `fit`/`specs`; top reviews -> higher `trust`).\n"
         "2) Shortlist 5 DISTINCT, CONCRETE, REAL products/models/plans (NEVER store names like 'Amazon' or 'Flipkart').\n"
-        "3) Strictly respect `max_budget` (ONLY pick products priced at or below max_budget when max_budget is given, unless fewer than 5 exist) and strictly avoid any user `dealbreakers`.\n"
-        "4) Prefer items corroborated in `live_shopping_candidates` or `web_grounding_notes`.\n"
+        "3) Strictly respect `min_budget` and `max_budget` (ONLY pick products priced within [min_budget, max_budget] when given; NEVER below min_budget or above max_budget) and strictly avoid any user `dealbreakers`.\n"
+        "4) Prefer items from `live_shopping_candidates` (setting `candidate_index` to its `idx`) or `web_grounding_notes`. Keep the FULL specific model/variant name (including CPU/GPU/RAM/storage), NEVER shorten to a generic series name.\n"
         "5) Set `default_selected=true` ONLY on the top 3 matches and `false` on items 4-5."
     )
 
+    indexed_candidates = [{**c, "idx": i} for i, c in enumerate(serper_candidates[:12])]
     payload = {
         "prompt": req.prompt,
         "category": req.category,
         "currency": currency,
+        "min_budget": min_budget,
         "max_budget": max_budget,
         "answers": req.answers,
-        "live_shopping_candidates": serper_candidates[:12],
+        "live_shopping_candidates": indexed_candidates,
         "web_grounding_notes": grounding_notes[:2400],
     }
 
@@ -719,18 +775,33 @@ def discover_products(req: DiscoverRequest) -> DiscoverResponse:
     picks = parsed.products[:5]
 
     def _resolve_one(idx: int, pick: _RawProductPick) -> ProductCandidate:
-        est_price = pick.estimated_price
-        if est_price is None and serper_candidates:
+        matched_cand: dict[str, Any] | None = None
+        if (
+            pick.candidate_index is not None
+            and 0 <= pick.candidate_index < len(serper_candidates)
+        ):
+            matched_cand = serper_candidates[pick.candidate_index]
+        elif serper_candidates:
             pick_tokens = [t for t in re.split(r"[^a-z0-9]+", pick.name.lower()) if len(t) >= 3]
             for cand in serper_candidates:
                 ct = cand["title"].lower()
                 if pick_tokens and sum(1 for t in pick_tokens if t in ct) >= min(2, len(pick_tokens)):
-                    est_price = cand.get("price")
+                    matched_cand = cand
                     break
+
+        est_price = pick.estimated_price
+        if est_price is None and matched_cand:
+            est_price = matched_cand.get("price")
 
         if serper_active:
             resolved = serper_service.resolve_product_urls(
-                pick.name, max_budget=max_budget, gl=gl, category=req.category
+                pick.name,
+                max_budget=max_budget,
+                gl=gl,
+                category=req.category,
+                min_budget=min_budget,
+                preferred_url=matched_cand.get("link") if matched_cand else None,
+                estimated_price=est_price,
             )
             url = resolved["primary_url"]
             domain = resolved["domain"]
@@ -770,6 +841,7 @@ def discover_products(req: DiscoverRequest) -> DiscoverResponse:
         normalized_goal=parsed.normalized_goal or req.prompt[:64],
         products=products,
         weights=weights,
+        min_budget=min_budget,
         max_budget=max_budget,
         search_provider=provider,
         powered_by=f"FastAPI + {used_model}",

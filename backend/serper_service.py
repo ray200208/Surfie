@@ -60,11 +60,16 @@ def _parse_price(raw: str | float | int | None) -> float | None:
         val = float(raw)
         return val if val > 0 else None
     text = str(raw).replace(",", "")
-    match = re.search(r"(\d+(?:\.\d{1,2})?)", text)
+    match = re.search(r"(\d+(?:\.\d{1,2})?)\s*(k|lakh|lac|lakhs|lacs)?", text, flags=re.IGNORECASE)
     if not match:
         return None
     try:
         val = float(match.group(1))
+        unit = (match.group(2) or "").lower()
+        if unit == "k":
+            val *= 1000.0
+        elif unit.startswith("lac") or unit.startswith("lakh"):
+            val *= 100000.0
         return val if val > 0 else None
     except ValueError:
         return None
@@ -162,36 +167,84 @@ def search_web(query: str, gl: str = "in", num: int = 6) -> list[dict[str, Any]]
     return results
 
 
+def _clean_shopping_core(query: str) -> str:
+    cleaned = re.sub(
+        r"\b(?:in\s+)?(?:₹|rs\.?|inr|\$)?\s*\d+(?:\.\d+)?\s*(?:k|lakh|lac|lakhs|lacs)?\s*(?:-|–|—|to)\s*(?:₹|rs\.?|inr|\$)?\s*\d+(?:\.\d+)?\s*(?:k|lakh|lac|lakhs|lacs)?(?:\s*range)?\b",
+        " ",
+        query,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(
+        r"\b(?:under|below|max|upto|up to|within|above|over|min|minimum)\s+(?:₹|rs\.?|inr|\$)?\s*\d[\d,]*(?:\.\d+)?\s*(?:k|lakh|lac|lakhs|lacs)?\b",
+        " ",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(r"\b(?:compare|range|budget|price)\b", " ", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned or query.strip()
+
+
 def discover_shopping_candidates(
     query: str,
     max_budget: float | None = None,
     gl: str = "in",
+    min_budget: float | None = None,
 ) -> list[dict[str, Any]]:
-    raw = search_shopping(query, gl=gl, num=15)
-    if not raw:
-        return []
+    clean_core = _clean_shopping_core(query)
+    first_q = f"{clean_core} under {int(max_budget)}" if max_budget and max_budget > 0 else clean_core
+    raw = search_shopping(first_q, gl=gl, num=20)
 
-    deduped: list[dict[str, Any]] = []
-    seen_prefixes: set[str] = set()
-    for item in raw:
-        prefix = re.sub(r"\s+", " ", item["title"].lower())[:36]
-        if prefix in seen_prefixes:
-            continue
-        seen_prefixes.add(prefix)
-        deduped.append(item)
+    def _dedup(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for item in items:
+            prefix = re.sub(r"\s+", " ", item["title"].lower())[:36]
+            if prefix in seen:
+                continue
+            seen.add(prefix)
+            out.append(item)
+        return out
 
-    if max_budget and max_budget > 0:
-        cap = max_budget * 1.1
-        in_budget = [c for c in deduped if c["price"] is not None and c["price"] <= cap]
-        unpriced = [c for c in deduped if c["price"] is None]
-        over_budget = sorted(
-            [c for c in deduped if c["price"] is not None and c["price"] > cap],
-            key=lambda c: c["price"],
+    def _filter_range(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not min_budget and not max_budget:
+            return items
+        low = min_budget * 0.9 if min_budget and min_budget > 0 else None
+        high = max_budget * 1.1 if max_budget and max_budget > 0 else None
+        return [
+            c
+            for c in items
+            if c["price"] is not None
+            and (low is None or c["price"] >= low)
+            and (high is None or c["price"] <= high)
+        ]
+
+    deduped = _dedup(raw)
+    in_range = _filter_range(deduped)
+
+    if len(in_range) < 4 and min_budget and max_budget:
+        mid = int((min_budget + max_budget) / 2)
+        second_q = f"{clean_core} {mid}"
+        more = search_shopping(second_q, gl=gl, num=20)
+        if len(more) < 4 and len(clean_core.split()) >= 3:
+            shorter_core = " ".join(clean_core.split()[1:])
+            more.extend(search_shopping(f"{shorter_core} under {int(max_budget)}", gl=gl, num=20))
+        deduped = _dedup([*raw, *more])
+        in_range = _filter_range(deduped)
+
+    if in_range:
+        return in_range[:12]
+
+    if min_budget or max_budget:
+        target = (
+            (min_budget + max_budget) / 2
+            if min_budget and max_budget
+            else (max_budget or min_budget or 0)
         )
-        ordered = in_budget + unpriced
-        if len(ordered) < 5:
-            ordered.extend(over_budget)
-        return ordered[:12]
+        priced = [c for c in deduped if c["price"] is not None]
+        if priced:
+            priced.sort(key=lambda c: abs(c["price"] - target))
+            return priced[:12]
 
     return deduped[:12]
 
@@ -212,16 +265,28 @@ def _score_store_url(url: str, domain: str, category: str) -> int:
     return score
 
 
+def _extract_snippet_price(text: str) -> float | None:
+    match = re.search(
+        r"(?:₹|rs\.?|inr|\$)\s*([\d,]+(?:\.\d{1,2})?\s*(?:k|lakh|lac|lakhs|lacs)?)",
+        text or "",
+        flags=re.IGNORECASE,
+    )
+    return _parse_price(match.group(1)) if match else None
+
+
 def resolve_product_urls(
     product_name: str,
     max_budget: float | None = None,
     gl: str = "in",
     category: str = "product",
+    min_budget: float | None = None,
+    preferred_url: str | None = None,
+    estimated_price: float | None = None,
 ) -> dict[str, Any]:
-    del max_budget  # reserved for future price-filtered queries
     cleaned_name = product_name.strip()
     suffix = "buy online" if category in ("product", "general") else "official pricing plans"
-    organic = search_web(f"{cleaned_name} {suffix}", gl=gl, num=6)
+    price_hint = f" {int(estimated_price)}" if estimated_price and estimated_price > 0 else ""
+    organic = search_web(f"{cleaned_name}{price_hint} {suffix}", gl=gl, num=6)
 
     scored: list[tuple[int, dict[str, Any]]] = []
     for item in organic:
@@ -231,7 +296,14 @@ def resolve_product_urls(
         domain = item["domain"]
         if not domain:
             continue
-        scored.append((_score_store_url(link, domain, category), item))
+        score = _score_store_url(link, domain, category)
+        snippet_price = _extract_snippet_price(f"{item['title']} {item['snippet']}")
+        if snippet_price is not None:
+            if max_budget and max_budget > 0 and snippet_price > max_budget * 1.15:
+                score -= 40
+            elif min_budget and min_budget > 0 and snippet_price < min_budget * 0.85:
+                score -= 40
+        scored.append((score, item))
 
     scored.sort(key=lambda pair: pair[0], reverse=True)
 
@@ -240,6 +312,13 @@ def resolve_product_urls(
     snippet = ""
     fallback_urls: list[str] = []
     seen_domains: set[str] = set()
+
+    if preferred_url and not _is_blocked_result_url(preferred_url):
+        pref_domain = _extract_domain(preferred_url)
+        if pref_domain:
+            primary_url = preferred_url
+            primary_domain = pref_domain
+            seen_domains.add(pref_domain)
 
     for _, item in scored:
         dom = item["domain"]

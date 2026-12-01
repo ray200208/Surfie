@@ -118,11 +118,26 @@ export function recalculateOptionCost(
 }
 
 function parseBudget(answers: Record<string, string>): number | null {
-  const joined = Object.values(answers).join(' ');
-  const match = joined.match(/(?:₹|rs\.?|inr|\$)?\s*([\d,]{3,7})/i);
+  const joined = `${answers.budget || ''} ${Object.values(answers).join(' ')}`;
+  const rangeMatch = joined.match(
+    /(?:₹|rs\.?|inr|\$)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k|lakh|lac|lakhs|lacs)?\s*(?:-|–|—|to)\s*(?:₹|rs\.?|inr|\$)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k|lakh|lac|lakhs|lacs)?/i
+  );
+  const pick = (numStr: string, unit?: string) => {
+    const val = Number(numStr.replace(/,/g, ''));
+    if (!Number.isFinite(val) || val <= 0) return null;
+    const u = (unit || '').toLowerCase();
+    if (u === 'k') return val * 1000;
+    if (u.startsWith('lac') || u.startsWith('lakh')) return val * 100000;
+    return val;
+  };
+  if (rangeMatch) {
+    const high = pick(rangeMatch[3], rangeMatch[4]);
+    if (high) return high;
+  }
+  const match = joined.match(/(?:₹|rs\.?|inr|\$)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k|lakh|lac|lakhs|lacs)?/i);
   if (!match) return null;
-  const parsed = Number(match[1].replace(/,/g, ''));
-  return Number.isFinite(parsed) ? parsed : null;
+  const val = pick(match[1], match[2]);
+  return val && val >= 100 ? val : null;
 }
 
 export function costBreakdownLines(option: WhiteboardOption): CostBreakdownLine[] {
