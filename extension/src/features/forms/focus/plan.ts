@@ -219,12 +219,26 @@ function buildCardSteps(form: FocusForm, gapFieldIds: Set<string>): FocusStep[] 
   }));
 }
 
+function isOtherValueSelected(parentField: FocusField | undefined): boolean {
+  if (!parentField || isEmpty(parentField.value)) return false;
+  const matched = findOption(parentField, parentField.value);
+  const combined = `${parentField.value} ${matched?.label ?? ''}`;
+  return /\b(other|others|specify|custom|not\s+listed)\b|अन्य|மற்றவை/i.test(combined);
+}
+
+function isFieldRelevant(field: FocusField, fieldsById: Map<string, FocusField>): boolean {
+  if (!field.dependsOnOtherFieldId) return true;
+  return isOtherValueSelected(fieldsById.get(field.dependsOnOtherFieldId));
+}
+
 export function buildPlan(form: FocusForm, modeOverride?: FocusMode): FocusPlan {
   const mode = modeOverride ?? chooseMode(form);
-  const autoFilledFieldIds = form.fields
+  const fieldsById = new Map(form.fields.map((field) => [field.id, field]));
+  const activeFields = form.fields.filter((field) => isFieldRelevant(field, fieldsById));
+  const autoFilledFieldIds = activeFields
     .filter((field) => field.source === 'vault')
     .map((field) => field.id);
-  const gapFields = form.fields.filter(
+  const gapFields = activeFields.filter(
     (field) => (field.source !== 'vault' || isUnanswered(field)) && isUnanswered(field)
   );
   const gapFieldIds = gapFields.map((field) => field.id);
@@ -232,7 +246,7 @@ export function buildPlan(form: FocusForm, modeOverride?: FocusMode): FocusPlan 
   const reviewStep: FocusStep = {
     kind: 'review',
     title: 'Review',
-    fieldIds: form.fields.map((field) => field.id),
+    fieldIds: activeFields.map((field) => field.id),
   };
 
   const steps =
@@ -260,7 +274,10 @@ export function isSensitiveField(field: FocusField): boolean {
 }
 
 export function buildReviewItems(form: FocusForm): ReviewItem[] {
-  return form.fields.map((field: FocusField) => {
+  const fieldsById = new Map(form.fields.map((field) => [field.id, field]));
+  return form.fields
+    .filter((field) => isFieldRelevant(field, fieldsById))
+    .map((field: FocusField) => {
     const sensitive = isSensitiveField(field);
     const matchingOption = field.inputType === 'select' ? findOption(field, field.value) : undefined;
 

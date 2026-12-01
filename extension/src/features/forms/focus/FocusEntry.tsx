@@ -22,6 +22,7 @@ import {
   startObservingForm,
   stopObservingForm,
   subscribeToFormDeltas,
+  waitForFormSettle,
 } from './observerClient';
 import { scanPage } from './scanClient';
 import type { FocusScanPageResponse, ScannedField } from './scanMessages';
@@ -61,6 +62,7 @@ export default function FocusEntry({
   const [activePageUrl, setActivePageUrl] = useState<string | undefined>(undefined);
   const [deltaNotice, setDeltaNotice] = useState<string | null>(null);
   const [jumpToFieldId, setJumpToFieldId] = useState<string | null>(null);
+  const [isSyncingPage, setIsSyncingPage] = useState(false);
   const [activeFieldIds, setActiveFieldIds] = useState<string[]>([]);
   const [scanning, setScanning] = useState(false);
   const [scanReason, setScanReason] = useState<string | null>(null);
@@ -87,6 +89,8 @@ export default function FocusEntry({
   const activeFormRef = useRef<FocusForm | null>(null);
   const personaRef = useRef<PersonaProfile | undefined>(fillingPersona);
   const deltaTimerRef = useRef<number | null>(null);
+  const activeSyncCountRef = useRef(0);
+  const lastSyncPromiseRef = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
     activeFormRef.current = activeForm;
@@ -161,47 +165,47 @@ export default function FocusEntry({
   );
 
   const applyDomSnapshot = useCallback(
-    (token: number, snapshot: FocusScanPageResponse) => {
+    async (token: number, snapshot: FocusScanPageResponse): Promise<void> => {
       const currentForm = activeFormRef.current;
       const persona = personaRef.current;
       if (!currentForm || !persona || sessionTokenRef.current !== token) return;
 
-      void mergeDomDeltaIntoForm(currentForm, snapshot, persona, language).then((merged) => {
-        if (sessionTokenRef.current !== token) return;
-        const {
-          addedCount,
-          removedCount,
-          optionsUpdatedCount,
-          newlyPopulatedFieldIds,
+      const merged = await mergeDomDeltaIntoForm(currentForm, snapshot, persona, language);
+      if (sessionTokenRef.current !== token) return;
+      const {
+        addedCount,
+        removedCount,
+        optionsUpdatedCount,
+        newlyPopulatedFieldIds,
+        addedElements,
+        form,
+      } = merged;
+      if (addedCount === 0 && removedCount === 0 && optionsUpdatedCount === 0) return;
+
+      activeFormRef.current = form;
+      setActiveForm(form);
+      const notes: string[] = [];
+      if (addedCount > 0) notes.push(`+${addedCount} new ${addedCount === 1 ? 'field' : 'fields'}`);
+      if (newlyPopulatedFieldIds.length > 0) {
+        const loadedLabel =
+          form.fields.find((f) => f.id === newlyPopulatedFieldIds[0])?.label ?? 'dropdown';
+        notes.push(`choices ready for ${loadedLabel}`);
+        setJumpToFieldId(newlyPopulatedFieldIds[0]);
+      } else if (optionsUpdatedCount > 0) {
+        notes.push('choices updated');
+      }
+      if (notes.length > 0) showTempDeltaNotice(`Form updated: ${notes.join(', ')}`);
+
+      if (addedElements.length > 0) {
+        runBackgroundAiUpgrade(
+          token,
           addedElements,
-          form,
-        } = merged;
-        if (addedCount === 0 && removedCount === 0 && optionsUpdatedCount === 0) return;
-
-        setActiveForm(form);
-        const notes: string[] = [];
-        if (addedCount > 0) notes.push(`+${addedCount} new ${addedCount === 1 ? 'field' : 'fields'}`);
-        if (newlyPopulatedFieldIds.length > 0) {
-          const loadedLabel =
-            form.fields.find((f) => f.id === newlyPopulatedFieldIds[0])?.label ?? 'dropdown';
-          notes.push(`choices ready for ${loadedLabel}`);
-          setJumpToFieldId(newlyPopulatedFieldIds[0]);
-        } else if (optionsUpdatedCount > 0) {
-          notes.push('choices updated');
-        }
-        if (notes.length > 0) showTempDeltaNotice(`Form updated: ${notes.join(', ')}`);
-
-        if (addedElements.length > 0) {
-          runBackgroundAiUpgrade(
-            token,
-            addedElements,
-            snapshot.elements,
-            snapshot.pageTitle,
-            snapshot.pageUrl,
-            persona
-          );
-        }
-      });
+          snapshot.elements,
+          snapshot.pageTitle,
+          snapshot.pageUrl,
+          persona
+        );
+      }
     },
     [language, runBackgroundAiUpgrade, showTempDeltaNotice]
   );
@@ -216,7 +220,7 @@ export default function FocusEntry({
     const token = sessionTokenRef.current;
     void startObservingForm();
     const unsubscribe = subscribeToFormDeltas((snapshot) => {
-      applyDomSnapshot(token, snapshot);
+      void applyDomSnapshot(token, snapshot);
     });
 
     return () => {
@@ -304,14 +308,65 @@ export default function FocusEntry({
     setView('entry');
   };
 
-  const handleFieldCommit = useCallback((field: FocusField, value: string) => {
-    void fillFieldLive(field, value).then(() => nudgeFormObserver());
-  }, []);
+  const runSettledSync = useCallback(
+    (work: () => Promise<void>): Promise<void> => {
+      const token = sessionTokenRef.current;
+      activeSyncCountRef.current += 1;
+      setIsSyncingPage(true);
+
+      const task = (async () => {
+        try {
+          await work();
+          const settledSnapshot = await waitForFormSettle(350, 500, 3000);
+          if (settledSnapshot && sessionTokenRef.current === token) {
+            await applyDomSnapshot(token, settledSnapshot);
+          }
+          void nudgeFormObserver();
+        } finally {
+          activeSyncCountRef.current = Math.max(0, activeSyncCountRef.current - 1);
+          if (activeSyncCountRef.current === 0) {
+            setIsSyncingPage(false);
+          }
+        }
+      })();
+
+      lastSyncPromiseRef.current = task;
+      return task;
+    },
+    [applyDomSnapshot]
+  );
+
+  const handleFieldCommit = useCallback(
+    (field: FocusField, value: string): Promise<void> =>
+      runSettledSync(() => fillFieldLive(field, value)),
+    [runSettledSync]
+  );
+
+  const handleCommitStep = useCallback(
+    async (fields: FocusField[]): Promise<void> => {
+      // Wait for any in-flight choice sync first
+      await lastSyncPromiseRef.current;
+      const nonChoiceFields = fields.filter(
+        (f) =>
+          f.inputType !== 'select' &&
+          f.inputType !== 'radio' &&
+          f.inputType !== 'checkbox' &&
+          f.inputType !== 'multiselect'
+      );
+      if (nonChoiceFields.length === 0) return;
+      await runSettledSync(async () => {
+        for (const f of nonChoiceFields) {
+          await fillFieldLive(f, f.value);
+        }
+      });
+    },
+    [runSettledSync]
+  );
 
   const handleRefreshOptions = useCallback(() => {
     const token = sessionTokenRef.current;
     void scanPage().then((snapshot) => {
-      if (snapshot.ok) applyDomSnapshot(token, snapshot);
+      if (snapshot.ok) void applyDomSnapshot(token, snapshot);
     });
   }, [applyDomSnapshot]);
 
@@ -361,6 +416,7 @@ export default function FocusEntry({
         <FocusPanel
           form={activeForm}
           isActive={isActive}
+          isSyncing={isSyncingPage}
           initialLanguage={language}
           onLanguageChange={handleLanguageSelect}
           jumpToFieldId={jumpToFieldId}
@@ -368,6 +424,7 @@ export default function FocusEntry({
           onRefreshOptions={handleRefreshOptions}
           onFormChange={setActiveForm}
           onFieldCommit={handleFieldCommit}
+          onCommitStep={handleCommitStep}
           onActiveFieldsChange={setActiveFieldIds}
           onExit={leaveFocus}
           onConfirm={confirmValues}

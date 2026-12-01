@@ -28,8 +28,11 @@ const LAST_NAME_PATTERN = /\b(last[\s_-]*name|sur[\s_-]*name|family[\s_-]*name|l
 const CONFIRM_FIELD_PATTERN =
   /\b(confirm|re[\s_-]*enter|re[\s_-]*type|verify|repeat|again)\b|पुष्टि|दोबारा|पुनः|உறுதிப்படுத்து|மீண்டும்/i;
 
-const DOB_OR_DATE_PATTERN =
+const DOB_PATTERN =
   /\b(dob|d\.o\.b\.?|date[\s_-]*of[\s_-]*birth|birth[\s_-]*date|birthday|born[\s_-]*on)\b|जन्म[\s_-]*तिथि|जन्म[\s_-]*दिनांक|பிறந்த[\s_-]*தேதி/i;
+
+const ANY_DATE_FIELD_PATTERN =
+  /\b(dob|d\.o\.b\.?|date[\s_-]*of[\s_-]*birth|birth[\s_-]*date|birthday|born[\s_-]*on|date|dated|start[\s_-]*date|end[\s_-]*date|from[\s_-]*date|to[\s_-]*date|joining[\s_-]*date|graduation[\s_-]*date|passing[\s_-]*date|issue[\s_-]*date|exam[\s_-]*date|travel[\s_-]*date|appointment[\s_-]*date|admission[\s_-]*date|check[\s_-]*in|check[\s_-]*out)\b|तिथि|दिनांक|तारीख|தேதி/i;
 
 const DATE_FORMAT_PLACEHOLDER_PATTERN =
   /\b(dd[\s./-]mm[\s./-]yyyy|mm[\s./-]dd[\s./-]yyyy|yyyy[\s./-]mm[\s./-]dd|dd[\s./-]mm[\s./-]yy|dd[\s./-]mmm[\s./-]yyyy)\b/i;
@@ -129,13 +132,21 @@ export function detectNamePart(element: Pick<ScannedField, 'label' | 'name' | 'p
   return 'full';
 }
 
+export function isDobText(text: string): boolean {
+  return DOB_PATTERN.test(text);
+}
+
+export function isDateText(text: string): boolean {
+  return ANY_DATE_FIELD_PATTERN.test(text) || DATE_FORMAT_PLACEHOLDER_PATTERN.test(text);
+}
+
 export function isDateOrDobField(element: Pick<ScannedField, 'kind' | 'inputType' | 'label' | 'name' | 'placeholder' | 'autocomplete' | 'nearbyText'>): boolean {
   if (element.inputType === 'date') return true;
   if (element.kind !== 'text') return false;
   const ac = element.autocomplete.trim().toLowerCase();
   if (ac.includes('bday')) return true;
-  const descriptor = `${element.label} ${element.name} ${element.placeholder} ${element.nearbyText ?? ''}`;
-  return DOB_OR_DATE_PATTERN.test(descriptor) || DATE_FORMAT_PLACEHOLDER_PATTERN.test(element.placeholder);
+  const primary = `${element.label} ${element.name} ${element.placeholder}`;
+  return ANY_DATE_FIELD_PATTERN.test(primary) || DATE_FORMAT_PLACEHOLDER_PATTERN.test(`${primary} ${element.nearbyText ?? ''}`);
 }
 
 export function extractDateFormatHint(element: Pick<ScannedField, 'placeholder' | 'label' | 'nearbyText'>): string | undefined {

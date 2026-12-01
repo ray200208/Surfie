@@ -1,4 +1,5 @@
 import type { LanguageCode } from '../../../shared/types';
+import { isDobText } from './fieldRules';
 import type { FocusFieldInputType, FocusVaultKey, NamePart } from './types';
 
 interface QuestionInput {
@@ -84,7 +85,10 @@ export function buildPlainQuestion(input: QuestionInput, language: LanguageCode 
   }
 
   if (input.inputType === 'date') {
-    return dict.dob;
+    if (isDobText(cleanLabel)) return dict.dob;
+    if (language === 'HI') return `कैलेंडर से "${cleanLabel}" की तारीख चुनें।`;
+    if (language === 'TA') return `நாட்காட்டியிலிருந்து "${cleanLabel}" தேதியைத் தேர்ந்தெடுக்கவும்.`;
+    return `Pick a date for "${cleanLabel}" from the calendar.`;
   }
 
   if (input.vaultKey === 'fullName') {

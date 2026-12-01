@@ -19,13 +19,34 @@ export async function stopObservingForm(): Promise<void> {
 
 /**
  * Ask the content-script observer to re-check for async dropdown options / conditional fields
- * at 400ms, 1000ms, and 2000ms after a choice field is live-filled.
+ * after a choice field is live-filled.
  */
 export async function nudgeFormObserver(): Promise<void> {
   try {
     await sendToActiveTab({ type: 'FOCUS_WATCH_NUDGE' as const }, { ok: false });
   } catch {
     // Best-effort nudge.
+  }
+}
+
+/**
+ * Wait until the webpage's dynamic DOM mutations & loading indicators have settled,
+ * then return the freshly scanned page snapshot.
+ */
+export async function waitForFormSettle(
+  minWaitMs = 350,
+  quietMs = 500,
+  maxWaitMs = 3000
+): Promise<FocusScanPageResponse | null> {
+  try {
+    const fallback: { ok: boolean; snapshot?: FocusScanPageResponse } = { ok: false };
+    const res = await sendToActiveTab(
+      { type: 'FOCUS_WAIT_SETTLE' as const, minWaitMs, quietMs, maxWaitMs },
+      fallback
+    );
+    return res.ok && res.snapshot?.ok ? res.snapshot : null;
+  } catch {
+    return null;
   }
 }
 
