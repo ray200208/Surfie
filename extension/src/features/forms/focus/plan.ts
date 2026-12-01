@@ -1,10 +1,6 @@
 import type { PersonaProfile } from '../../../shared/types';
-import {
-  AUTO_FILL_MIN_CONFIDENCE,
-  CARD_GROUP_MAX_FIELDS,
-  CARD_GROUP_MIN_FIELDS,
-  SHORT_FORM_MAX_FIELDS,
-} from './constants';
+import { AUTO_FILL_MIN_CONFIDENCE, CARD_GROUP_MAX_FIELDS, CARD_GROUP_MIN_FIELDS, SHORT_FORM_MAX_FIELDS } from './constants';
+import { getSensitiveFieldReason } from './fieldSafety';
 import { matchOptionByValueOrLabel } from './optionMatch';
 import type {
   FocusField,
@@ -55,6 +51,8 @@ function resolveNamePartValue(fullName: string, part?: FocusField['namePart']): 
 export function autoFillFromVault(form: FocusForm, persona: PersonaProfile): FocusForm {
   let changed = false;
   const fields = form.fields.map((field) => {
+    if (isSensitiveField(field)) return field;
+    if (field.source === 'saved' && !isEmpty(field.value)) return field;
     if (!field.vaultKey || !(field.confidence >= AUTO_FILL_MIN_CONFIDENCE)) return field;
     if (field.consent) return field;
 
@@ -222,10 +220,12 @@ function buildCardSteps(form: FocusForm, gapFieldIds: Set<string>): FocusStep[] 
 export function buildPlan(form: FocusForm, modeOverride?: FocusMode): FocusPlan {
   const mode = modeOverride ?? chooseMode(form);
   const autoFilledFieldIds = form.fields
-    .filter((field) => field.source === 'vault')
+    .filter((field) => field.source === 'vault' || field.source === 'saved')
     .map((field) => field.id);
   const gapFields = form.fields.filter(
-    (field) => (field.source !== 'vault' || isUnanswered(field)) && isUnanswered(field)
+    (field) =>
+      ((field.source !== 'vault' && field.source !== 'saved') || isUnanswered(field)) &&
+      isUnanswered(field)
   );
   const gapFieldIds = gapFields.map((field) => field.id);
   const gapFieldIdSet = new Set(gapFieldIds);
@@ -252,11 +252,18 @@ export function buildPlan(form: FocusForm, modeOverride?: FocusMode): FocusPlan 
   };
 }
 
-const SENSITIVE_FIELD_PATTERN =
-  /password|passcode|\bpin\b(?![\s_-]*(?:code|number)\b)|otp|one[\s_-]*time|verification[\s_-]*code|card|credit|debit|cvv|cvc|expir(y|ation)|aadhaar|aadhar|ssn|account[\s_-]*number|ifsc/i;
-
 export function isSensitiveField(field: FocusField): boolean {
-  return SENSITIVE_FIELD_PATTERN.test(`${field.inputType} ${field.label} ${field.id}`);
+  return (
+    getSensitiveFieldReason({
+      type: field.inputType,
+      autocomplete: '',
+      name: field.id,
+      id: field.id,
+      label: field.label,
+      placeholder: '',
+      ariaLabel: '',
+    }) !== null
+  );
 }
 
 export function buildReviewItems(form: FocusForm): ReviewItem[] {

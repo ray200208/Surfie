@@ -5,13 +5,13 @@ export interface MatchableOption {
 }
 
 const SYNONYM_GROUPS: string[][] = [
-  ['male', 'm', 'man', 'boy', 'पुरुष', 'ஆண்'],
-  ['female', 'f', 'woman', 'girl', 'महिला', 'स्त्री', 'பெண்'],
-  ['transgender', 'trans', 'third gender', 'tg', 't', 'non-binary', 'non binary', 'ट्रांसजेंडर', 'तृतीय लिंग', 'திருநங்கை'],
-  ['other', 'others', 'अन्य', 'மற்றவை'],
-  ['yes', 'y', 'true', 'agree', 'हाँ', 'हां', 'ஆம்'],
-  ['no', 'n', 'false', 'disagree', 'नहीं', 'இல்லை'],
-  ['india', 'in', 'ind', 'bharat', 'भारत', 'இந்தியா'],
+  ['male', 'm', 'man', 'boy', 'पुरुष', 'ஆண்', 'ಪುರುಷ'],
+  ['female', 'f', 'woman', 'girl', 'महिला', 'स्त्री', 'பெண்', 'ಮಹಿಳೆ'],
+  ['transgender', 'trans', 'third gender', 'tg', 't', 'non-binary', 'non binary', 'ट्रांसजेंडर', 'तृतीय लिंग', 'திருநங்கை', 'ತೃತೀಯ ಲಿಂಗ'],
+  ['other', 'others', 'अन्य', 'மற்றவை', 'ಇತರೆ'],
+  ['yes', 'y', 'true', 'agree', 'हाँ', 'हां', 'ஆம்', 'ಹೌದು'],
+  ['no', 'n', 'false', 'disagree', 'नहीं', 'இல்லை', 'ಇಲ್ಲ'],
+  ['india', 'in', 'ind', 'bharat', 'भारत', 'இந்தியா', 'ಭಾರತ'],
 ];
 
 function normalizeToken(value: string): string {

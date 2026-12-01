@@ -16,7 +16,8 @@ import {
   matchFieldByRules,
   normalizeAscii,
 } from './fieldRules';
-import { autoFillFromVault, isSensitiveField } from './plan';
+import { isHashedOrOpaqueIdentifier } from './fieldSafety';
+import { autoFillFromVault, isSensitiveField, parseMulti, serializeMulti } from './plan';
 import { buildPlainQuestion } from './plainQuestion';
 import { scanPage } from './scanClient';
 import type { FocusScanPageResponse, ScannedField } from './scanMessages';
@@ -24,7 +25,10 @@ import {
   buildFieldFingerprint,
   getFormsAiPreferences,
   getSiteMemory,
+  loadCustomFields,
+  matchCustomField,
   saveSiteMemoryEntries,
+  type CustomFieldEntry,
   type LearnedFieldMemory,
 } from './siteMemory';
 import {
@@ -221,6 +225,7 @@ export interface ResolutionStats {
 
 interface BuildOptions {
   siteMemory?: Record<string, LearnedFieldMemory>;
+  customFields?: Record<string, CustomFieldEntry>;
   aiClassifications?: Map<string, AiFieldClassification>;
   language?: LanguageCode;
 }
@@ -239,6 +244,7 @@ function buildAdapterResult(
   const visualSections: (number | undefined)[] = [];
   const excluded: { label: string; reason: string }[] = [];
   const siteMemory = options.siteMemory ?? {};
+  const customFields = options.customFields ?? {};
   const aiClassifications = options.aiClassifications ?? new Map<string, AiFieldClassification>();
   const language: LanguageCode = options.language ?? 'EN';
 
@@ -262,7 +268,9 @@ function buildAdapterResult(
 
     let vaultKey: FocusVaultKey | undefined;
     let confidence = 0;
-    let resolvedLabel = element.label || element.name || 'Form field';
+    const safeRawName =
+      element.name && !isHashedOrOpaqueIdentifier(element.name) ? element.name : '';
+    let resolvedLabel = element.label || safeRawName || 'Form field';
 
     if (remembered) {
       vaultKey = remembered.vaultKey === 'none' ? undefined : remembered.vaultKey;
@@ -290,7 +298,7 @@ function buildAdapterResult(
       unresolvedCount += 1;
     }
 
-    const fullDescriptor = `${resolvedLabel} ${element.name} ${element.placeholder} ${element.groupHint} ${element.nearbyText ?? ''}`;
+    const fullDescriptor = `${resolvedLabel} ${element.name} ${element.placeholder} ${element.nearbyText ?? ''}`;
 
     // 1. Dropdown / radio followed by an accompanying "Other / specify" text input
     const prevWasChoice =
@@ -361,6 +369,24 @@ function buildAdapterResult(
         language
       );
 
+    const customMatch =
+      !vaultKey && remembered?.vaultKey !== 'none'
+        ? matchCustomField(resolvedLabel, customFields)
+        : null;
+    const canApplyCustom =
+      Boolean(customMatch) &&
+      !consent &&
+      !isFollowUpText &&
+      inputType !== 'checkbox' &&
+      inputType !== 'multiselect';
+
+    const effectiveConfidence =
+      element.customWidget && element.options.length === 0 ? Math.min(confidence, 0.7) : confidence;
+    const isMediumConfidence =
+      Boolean(vaultKey) &&
+      effectiveConfidence >= 0.45 &&
+      effectiveConfidence < AUTO_FILL_MIN_CONFIDENCE;
+
     const field: FocusField = {
       id: element.id || `live-field-${index}`,
       label: resolvedLabel,
@@ -373,12 +399,15 @@ function buildAdapterResult(
       ...(dateFormatHint ? { dateFormatHint } : {}),
       ...(element.options.length ? { options: element.options.map((option) => ({ ...option })) } : {}),
       ...(consent !== undefined ? { consent } : {}),
-      value: '',
-      source: null,
-      confidence: element.customWidget ? 0 : confidence,
+      ...(element.customWidget ? { customWidget: true } : {}),
+      ...(isMediumConfidence && vaultKey ? { suggestedVaultKey: vaultKey } : {}),
+      ...(canApplyCustom && customMatch ? { learnedCustomKey: customMatch.key } : {}),
+      value: canApplyCustom && customMatch ? customMatch.value : '',
+      source: canApplyCustom && customMatch ? 'saved' : null,
+      confidence: canApplyCustom ? 0.9 : effectiveConfidence,
       selector: element.selector,
       fingerprint,
-      ...(element.customWidget ? { needsUserAttention: true } : {}),
+      ...(element.customWidget || isMediumConfidence ? { needsUserAttention: true } : {}),
     };
 
     prevElement = element;
@@ -477,9 +506,16 @@ export async function scanActivePageFormFast(
   }
 
   const language: LanguageCode = options.language ?? 'EN';
-  const siteMemory = await getSiteMemory(scan.pageUrl);
+  const [siteMemory, customFields] = await Promise.all([
+    getSiteMemory(scan.pageUrl),
+    loadCustomFields(),
+  ]);
   const leftovers = selectLeftovers(scan.elements, siteMemory, language);
-  const adapted = buildAdapterResult(scan.elements, persona, { siteMemory, language });
+  const adapted = buildAdapterResult(scan.elements, persona, {
+    siteMemory,
+    customFields,
+    language,
+  });
   const excluded = [...scan.excluded, ...adapted.excluded];
 
   if (adapted.form.fields.length === 0) {
@@ -603,14 +639,42 @@ export function applyAiUpgradesToForm(
         ? detectNamePart({ ...raw, label: nextLabel })
         : field.namePart;
 
+    const effectiveConfidence =
+      field.customWidget && !(field.options && field.options.length > 0)
+        ? Math.min(aiMatch.confidence, 0.7)
+        : aiMatch.confidence;
+    const isMediumConfidence =
+      Boolean(safeVaultKey) &&
+      effectiveConfidence >= 0.45 &&
+      effectiveConfidence < AUTO_FILL_MIN_CONFIDENCE;
+
     changed = true;
-    return {
+    const candidateField: FocusField = {
       ...field,
       label: nextLabel,
       question: nextQuestion,
-      ...(safeVaultKey ? { vaultKey: safeVaultKey, confidence: aiMatch.confidence } : {}),
+      ...(safeVaultKey
+        ? {
+          vaultKey: safeVaultKey,
+          confidence: effectiveConfidence,
+          suggestedVaultKey: isMediumConfidence ? safeVaultKey : undefined,
+          needsUserAttention: Boolean(field.customWidget || isMediumConfidence),
+        }
+        : {}),
       ...(namePart ? { namePart } : {}),
     };
+    if (isSensitiveField(candidateField)) {
+      return {
+        ...candidateField,
+        vaultKey: undefined,
+        suggestedVaultKey: undefined,
+        needsUserAttention: false,
+        value: '',
+        source: null,
+        confidence: 0,
+      };
+    }
+    return candidateField;
   });
 
   if (!changed) return currentForm;
@@ -658,8 +722,15 @@ export async function mergeDomDeltaIntoForm(
   language: LanguageCode = 'EN'
 ): Promise<DomDeltaMergeResult> {
   const existingById = new Map(currentForm.fields.map((f) => [f.id, f]));
-  const siteMemory = await getSiteMemory(snapshot.pageUrl);
-  const adapted = buildAdapterResult(snapshot.elements, persona, { siteMemory, language });
+  const [siteMemory, customFields] = await Promise.all([
+    getSiteMemory(snapshot.pageUrl),
+    loadCustomFields(),
+  ]);
+  const adapted = buildAdapterResult(snapshot.elements, persona, {
+    siteMemory,
+    customFields,
+    language,
+  });
   const freshAutoFilled = autoFillFromVault(adapted.form, persona);
 
   const mergedFields: FocusField[] = [];
@@ -682,21 +753,34 @@ export async function mergeDomDeltaIntoForm(
       }
 
       // Keep user edits & AI-upgraded label/question, while refreshing selector/options/required
-      const stillValidValue =
-        optionsChanged &&
-        existing.value &&
-        freshField.options?.length &&
-        !freshField.options.some((o) => o.value === existing.value)
-          ? ''
-          : existing.value;
+      let stillValidValue = existing.value;
+      if (optionsChanged && existing.value && freshField.options?.length) {
+        const allowed = new Set(freshField.options.map((o) => o.value));
+        if (existing.inputType === 'multiselect') {
+          stillValidValue = serializeMulti(parseMulti(existing.value).filter((v) => allowed.has(v)));
+        } else if (!allowed.has(existing.value)) {
+          stillValidValue = '';
+        }
+      }
+      // If dependent dropdown options just arrived and field was still empty, use freshly auto-filled value.
+      const autoPopulatedValue =
+        prevCount === 0 && nextCount > 0 && stillValidValue === '' && freshField.value !== ''
+          ? freshField.value
+          : stillValidValue;
+      const nextSource =
+        autoPopulatedValue !== stillValidValue
+          ? freshField.source
+          : stillValidValue === '' && optionsChanged
+            ? null
+            : existing.source;
 
       mergedFields.push({
         ...existing,
         selector: freshField.selector,
         required: freshField.required,
         ...(freshField.options ? { options: freshField.options } : { options: undefined }),
-        value: stillValidValue,
-        source: stillValidValue === '' && optionsChanged ? null : existing.source,
+        value: autoPopulatedValue,
+        source: nextSource,
       });
     } else {
       mergedFields.push(freshField);

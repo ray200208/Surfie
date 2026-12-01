@@ -9,6 +9,7 @@ import type {
   StepTarget,
   WorkflowStep,
 } from '../shared/types';
+import { getSensitiveFieldReason, isOtpInputMetadata } from '../features/forms/focus/fieldSafety';
 import { clearHighlights, highlightElement } from './shadowOverlay';
 import './focusSpotlight';
 import './focusScan';
@@ -122,15 +123,48 @@ function resolveLabelText(el: Element): string {
 }
 
 function isSensitiveField(el: Element): boolean {
-  if (!(el instanceof HTMLInputElement)) return false;
-  const type = (el.type || '').toLowerCase();
+  const isFormControl =
+    el instanceof HTMLInputElement ||
+    el instanceof HTMLTextAreaElement ||
+    el instanceof HTMLSelectElement;
+  const isEditable = el instanceof HTMLElement && el.isContentEditable;
+  if (!isFormControl && !isEditable && el.getAttribute('role') !== 'textbox') {
+    return false;
+  }
+
+  const type = el instanceof HTMLInputElement ? (el.type || 'text').toLowerCase() : el.tagName.toLowerCase();
   if (type === 'password') return true;
-  const descriptor = `${el.name} ${el.id} ${el.placeholder} ${el.getAttribute('autocomplete') ?? ''}`.toLowerCase();
+  if (
+    el instanceof HTMLInputElement &&
+    isOtpInputMetadata(
+      el.maxLength,
+      type,
+      el.getAttribute('inputmode') ?? '',
+      el.getAttribute('pattern') ?? ''
+    )
+  ) {
+    return true;
+  }
+
+  let webkitTextSecurity: string | undefined;
+  try {
+    const style = window.getComputedStyle(el) as CSSStyleDeclaration & { webkitTextSecurity?: string };
+    webkitTextSecurity = style?.webkitTextSecurity;
+  } catch {
+    webkitTextSecurity = undefined;
+  }
+
   return (
-    descriptor.includes('password') ||
-    descriptor.includes('otp') ||
-    descriptor.includes('cvv') ||
-    descriptor.includes('pin')
+    getSensitiveFieldReason({
+      type,
+      autocomplete: el.getAttribute('autocomplete') ?? '',
+      name: el.getAttribute('name') ?? '',
+      id: el.id ?? '',
+      label: resolveLabelText(el),
+      placeholder: el.getAttribute('placeholder') ?? '',
+      ariaLabel: el.getAttribute('aria-label') ?? '',
+      webkitTextSecurity,
+    }) !== null
   );
 }
 
@@ -206,7 +240,7 @@ function fillSafeFields(fields: FillFieldInstruction[]): FillFieldsResult {
     }
 
     // HARD CREDENTIAL BOUNDARY: Never auto-fill password or sensitive inputs
-    if (el instanceof HTMLInputElement && (el.type.toLowerCase() === 'password' || isSensitiveField(el))) {
+    if (isSensitiveField(el)) {
       skippedSensitiveCount += 1;
       continue;
     }
@@ -448,7 +482,7 @@ function handleRecordChange(event: Event): void {
   }
 
   // HARD CREDENTIAL BOUNDARY: Never record passwords, OTPs, CVVs, or PINs
-  if (target instanceof HTMLInputElement && (target.type.toLowerCase() === 'password' || isSensitiveField(target))) {
+  if (isSensitiveField(target)) {
     return;
   }
   flushPending();
@@ -496,7 +530,10 @@ function handleRecordInput(event: Event): void {
   if (!isRecording) return;
   const target = event.target;
   if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
-    if (target instanceof HTMLInputElement && (target.type.toLowerCase() === 'password' || target.type === 'checkbox' || target.type === 'radio' || isSensitiveField(target))) {
+    if (
+      isSensitiveField(target) ||
+      (target instanceof HTMLInputElement && (target.type === 'checkbox' || target.type === 'radio'))
+    ) {
       return;
     }
     if (!target.value) return;
@@ -507,7 +544,7 @@ function handleRecordInput(event: Event): void {
   const editable = target.isContentEditable
     ? target.closest('[contenteditable], [role="textbox"]') ?? target
     : null;
-  if (!(editable instanceof HTMLElement)) return;
+  if (!(editable instanceof HTMLElement) || isSensitiveField(editable)) return;
   const val = (editable.innerText || editable.textContent || '').trim();
   if (!val) return;
   pushStep(buildStep('fill', editable, { value: val }));
@@ -909,7 +946,7 @@ async function replayStep(
   }
 
   // Hard Credential Boundary: strictly skip password / sensitive inputs
-  if (el instanceof HTMLInputElement && (el.type.toLowerCase() === 'password' || isSensitiveField(el))) {
+  if (isSensitiveField(el)) {
     return {
       ok: false,
       status: 'skipped_sensitive',
@@ -1128,9 +1165,10 @@ function capturePageSnapshot(): PageSnapshot {
   ).filter((el) => !el.closest('#pandapilot-shadow-root') && isRenderedElement(el));
 
   for (const el of fields) {
+    if (isSensitiveField(el)) continue;
     if (el instanceof HTMLInputElement) {
       const t = (el.type || 'text').toLowerCase();
-      if (['password', 'hidden', 'checkbox', 'radio', 'file', 'submit', 'button'].includes(t) || isSensitiveField(el)) {
+      if (['password', 'hidden', 'checkbox', 'radio', 'file', 'submit', 'button'].includes(t)) {
         continue;
       }
       if (el.value) inputs.push({ selector: buildRobustSelector(el), value: el.value });
@@ -1213,8 +1251,7 @@ async function restorePageSnapshot(snapshot: PageSnapshot): Promise<{ ok: boolea
     } catch {
       el = null;
     }
-    if (!el) continue;
-    if (el instanceof HTMLInputElement && (el.type.toLowerCase() === 'password' || isSensitiveField(el))) continue;
+    if (!el || isSensitiveField(el)) continue;
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
       el.focus();
       setNativeValue(el, inp.value);
