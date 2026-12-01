@@ -350,6 +350,42 @@ function verifyAiNumber(
   };
 }
 
+function findVerbatimSnippet(value: string, text: string): string | null {
+  const cleanVal = (value || '').replace(/\s+/g, ' ').trim();
+  if (!cleanVal || !text) return null;
+  const textLower = text.toLowerCase();
+  const valLower = cleanVal.toLowerCase();
+
+  const sliceWindow = (idx: number, len: number): string => {
+    const start = Math.max(0, idx - 20);
+    const end = Math.min(text.length, idx + len + 45);
+    return text.slice(start, end).replace(/\s+/g, ' ').trim().slice(0, 100);
+  };
+
+  const directIdx = textLower.indexOf(valLower);
+  if (directIdx !== -1) {
+    return sliceWindow(directIdx, cleanVal.length);
+  }
+
+  const stop = new Set(['with', 'from', 'that', 'this', 'have', 'only', 'year', 'years', 'days', 'hours']);
+  const numUnitMatches = Array.from(
+    cleanVal.matchAll(/\b\d+(?:\.\d+)?(?:\s*[a-z%]{1,8})?\b/gi)
+  ).map((m) => m[0].toLowerCase());
+  const wordTokens = valLower
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 4 && !stop.has(w))
+    .sort((a, b) => b.length - a.length);
+
+  for (const probe of [...numUnitMatches, ...wordTokens]) {
+    if (probe.length < 2) continue;
+    const idx = textLower.indexOf(probe);
+    if (idx !== -1) {
+      return sliceWindow(idx, probe.length);
+    }
+  }
+  return null;
+}
+
 function resolveVerifiedUrl(aiUrl: string, ext: RawTabExtraction | undefined): string {
   if (!ext) return aiUrl;
   const candidate = (aiUrl || '').trim();
@@ -483,37 +519,75 @@ export async function requestAnalyze(
       const taxSrc = verifyAiNumber(o.tax_percent, ext, extSources.tax, resolvedUrl);
       if (taxSrc) sources.tax = taxSrc;
 
-      if (!sources.rating && o.rating && ext) {
-        const ratingSnippet = findNumberSnippetInText(parseFloat(o.rating), `${ext.visibleText} ${ext.jsonLdSummary}`);
-        if (ratingSnippet) {
-          sources.rating = { url: resolvedUrl, selector: '', snippet: ratingSnippet, method: 'ai-verified' };
+      const combinedText = `${ext?.visibleText || ''} ${ext?.jsonLdSummary || ''}`;
+
+      let verifiedRating: string | null = ext?.rating ?? null;
+      if (o.rating) {
+        if (sources.rating) {
+          verifiedRating = o.rating;
+        } else if (ext) {
+          const ratingSnippet =
+            findNumberSnippetInText(parseFloat(o.rating), combinedText) ||
+            findVerbatimSnippet(o.rating, combinedText);
+          if (ratingSnippet) {
+            sources.rating = {
+              url: resolvedUrl,
+              selector: '',
+              snippet: ratingSnippet,
+              method: 'ai-verified',
+            };
+            verifiedRating = o.rating;
+          } else {
+            verifiedRating = null;
+          }
         }
       }
 
-      if (!sources.policy && o.contract_or_policy && ext) {
-        const snippetProbe = o.contract_or_policy.slice(0, 28).toLowerCase();
-        if ((ext.visibleText || '').toLowerCase().includes(snippetProbe)) {
-          sources.policy = {
-            url: resolvedUrl,
-            selector: '',
-            snippet: o.contract_or_policy.slice(0, 120),
-            method: 'ai-verified',
-          };
+      let verifiedPolicy: string | null = ext?.contractOrPolicy ?? null;
+      if (o.contract_or_policy) {
+        if (sources.policy) {
+          verifiedPolicy = o.contract_or_policy;
+        } else if (ext) {
+          const policySnippet = findVerbatimSnippet(o.contract_or_policy, combinedText);
+          if (policySnippet) {
+            sources.policy = {
+              url: resolvedUrl,
+              selector: '',
+              snippet: policySnippet,
+              method: 'ai-verified',
+            };
+            verifiedPolicy = o.contract_or_policy;
+          } else {
+            verifiedPolicy = null;
+          }
         }
       }
 
+      const verifiedSpecs: Record<string, string | null> = {};
       for (const [k, v] of Object.entries(o.specs || {})) {
         if (!v) continue;
         const specKey = `spec:${k}` as SourcedField;
-        if (!sources[specKey] && ext) {
-          const valLower = v.toLowerCase();
-          if ((ext.visibleText || '').toLowerCase().includes(valLower.slice(0, 18))) {
+        if (sources[specKey]) {
+          verifiedSpecs[k] = v;
+        } else if (ext) {
+          const specSnippet = findVerbatimSnippet(v, combinedText);
+          if (specSnippet) {
             sources[specKey] = {
               url: resolvedUrl,
               selector: '',
-              snippet: `${k}: ${v}`.slice(0, 120),
+              snippet: specSnippet,
               method: 'ai-verified',
             };
+            verifiedSpecs[k] = v;
+          }
+        }
+      }
+      if (ext?.specs) {
+        for (const [k, v] of Object.entries(ext.specs)) {
+          if (!v || k in verifiedSpecs) continue;
+          const specKey = `spec:${k}` as SourcedField;
+          if (sources[specKey]) {
+            verifiedSpecs[k] = v;
           }
         }
       }
@@ -542,9 +616,9 @@ export async function requestAnalyze(
         totalCost: o.total_cost,
         totalWithoutAddons: o.total_without_addons,
         savingsIfAddonsRemoved: o.savings_if_addons_removed,
-        specs: o.specs,
-        rating: o.rating,
-        contractOrPolicy: o.contract_or_policy,
+        specs: verifiedSpecs,
+        rating: verifiedRating,
+        contractOrPolicy: verifiedPolicy,
         pros: o.pros,
         cons: o.cons,
         darkPatterns: o.dark_patterns,

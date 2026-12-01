@@ -203,6 +203,59 @@ export function costBreakdownLines(option: WhiteboardOption): CostBreakdownLine[
   return lines;
 }
 
+export interface ExtraCostItem {
+  key: SourcedField;
+  label: string;
+  displayValue: string;
+  source?: FieldSource;
+  unverified?: boolean;
+}
+
+export function extraCostItems(option: WhiteboardOption): ExtraCostItem[] {
+  const cur = option.currency;
+  const sources = option.sources || {};
+  const items: ExtraCostItem[] = [];
+
+  if (option.setupFee > 0) {
+    items.push({
+      key: 'setupFee',
+      label: 'Setup / Installation',
+      displayValue: `+${formatMoney(option.setupFee, cur)}`,
+      source: sources.setupFee,
+      unverified: sources.setupFee?.method === 'ai-unverified',
+    });
+  }
+  if (option.lateOrShippingFee > 0) {
+    items.push({
+      key: 'shippingFee',
+      label: 'Shipping / Handling',
+      displayValue: `+${formatMoney(option.lateOrShippingFee, cur)}`,
+      source: sources.shippingFee,
+      unverified: sources.shippingFee?.method === 'ai-unverified',
+    });
+  }
+  if (option.addonCost > 0) {
+    items.push({
+      key: 'addon',
+      label: option.addonLabel ? option.addonLabel.slice(0, 26) : 'Optional Add-on',
+      displayValue: `+${formatMoney(option.addonCost, cur)}`,
+      source: sources.addon,
+      unverified: sources.addon?.method === 'ai-unverified',
+    });
+  }
+  if (option.taxPercent > 0) {
+    items.push({
+      key: 'tax',
+      label: 'Tax / GST',
+      displayValue: `+${option.taxPercent}%`,
+      source: sources.tax,
+      unverified: sources.tax?.method === 'ai-unverified',
+    });
+  }
+
+  return items;
+}
+
 const PRIORITY_WEIGHTS: Record<ComparePriority, [number, number, number, number]> = {
   balanced: [0.3, 0.3, 0.25, 0.15],
   best_specs: [0.15, 0.45, 0.3, 0.1],
@@ -426,9 +479,11 @@ export function computeRecommendedDecision(
     const warrantyEntry = specKeys.find(([k]) => /warranty/i.test(k));
     const scoreReasons: Record<'value' | 'specs' | 'fit' | 'trust', string> = {
       value:
-        total !== null
-          ? `${formatMoney(total, opt.currency)} all-in${rankDesc}${budgetDesc}`
-          : 'Price not clearly stated on page',
+        opt.basePrice !== null
+          ? `${formatMoney(opt.basePrice, opt.currency)} base${rankDesc}${budgetDesc}`
+          : total !== null
+            ? `${formatMoney(total, opt.currency)} base${rankDesc}${budgetDesc}`
+            : 'Price not clearly stated on page',
       specs:
         nonNullSpecs > 0
           ? `${nonNullSpecs} spec${nonNullSpecs === 1 ? '' : 's'} verified${warrantyEntry ? ` (${warrantyEntry[1]})` : ''}`
@@ -505,12 +560,12 @@ export function computeRecommendedDecision(
     rationale.push('Matches your personal preferences & dealbreakers with zero conflicts.');
   }
 
-  if (winner.totalCost !== null) {
+  if (winner.basePrice !== null) {
     if (winner.totalCost === minCost) {
-      rationale.push(`Lowest normalized true cost at ${formatMoney(winner.totalCost, winner.currency)}.`);
+      rationale.push(`Lowest base price at ${formatMoney(winner.basePrice, winner.currency)}.`);
     } else {
       rationale.push(
-        `Normalized true cost: ${formatMoney(winner.totalCost, winner.currency)} (ranked ahead on ${priority.replace('_', ' ')}).`
+        `Base price: ${formatMoney(winner.basePrice, winner.currency)} (ranked ahead on ${priority.replace('_', ' ')}).`
       );
     }
   } else {

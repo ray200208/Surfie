@@ -50,7 +50,12 @@ import type {
   WhiteboardOption,
 } from './compareTypes';
 import { DEMO_SCENARIOS } from './demoScenarios';
-import { closeScannedTabs, detectCategory, openAndScanSites } from './sitePlanner';
+import {
+  closeScannedTabs,
+  detectCategory,
+  extractMaxBudget,
+  openAndScanSites,
+} from './sitePlanner';
 import { extractFromTab, jumpAndHighlightTab } from './tabExtractor';
 import {
   computeRecommendedDecision,
@@ -356,7 +361,8 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
         );
       },
       prompt.trim(),
-      sites
+      sites,
+      extractMaxBudget(prompt, answers)
     );
 
     await finalizeAnalysis(prompt.trim(), category, answers, extractions, openedTabIds, skipped);
@@ -812,7 +818,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
                     <div className="flex items-center justify-between gap-2 text-[10px]">
                       <span className="font-semibold text-[#059669] truncate">
                         Winner: {item.recommendation.winnerName}
-                        {winner ? ` • ${formatMoney(winner.totalCost, winner.currency)}` : ''}
+                        {winner ? ` • ${formatMoney(winner.basePrice, winner.currency)}` : ''}
                       </span>
                       <button
                         type="button"
@@ -1124,10 +1130,14 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
                     onClick={() =>
                       void handleJumpToAnchor(
                         winnerOption,
-                        winnerOption.sources?.name?.selector || winnerOption.sourceSelector,
+                        winnerOption.sources?.basePrice?.selector ||
+                          winnerOption.sources?.name?.selector ||
+                          winnerOption.sourceSelector,
                         winnerOption.name,
                         'success',
-                        winnerOption.sources?.name?.snippet
+                        winnerOption.sources?.basePrice?.snippet ||
+                          winnerOption.sources?.name?.snippet ||
+                          winnerOption.name
                       )
                     }
                     className="mt-1.5 text-left text-sm font-extrabold text-[#1E1B4B] hover:text-[#331E6D] hover:underline inline-flex items-start gap-1 cursor-pointer"
@@ -1148,10 +1158,10 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
               {winnerOption && (
                 <div className="text-right shrink-0">
                   <div className="text-[10px] font-semibold uppercase text-[#64748B]">
-                    {winnerOption.category === 'service' ? '1st-Year Total' : 'True Cost'}
+                    Base Price
                   </div>
                   <div className="text-base font-extrabold text-[#059669]">
-                    {formatMoney(winnerOption.totalCost, winnerOption.currency)}
+                    {formatMoney(winnerOption.basePrice, winnerOption.currency)}
                   </div>
                 </div>
               )}

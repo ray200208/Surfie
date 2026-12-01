@@ -369,9 +369,32 @@ function waitForTabComplete(tabId: number, timeoutMs = 9000): Promise<void> {
   });
 }
 
+export function extractMaxBudget(prompt: string, answers?: Record<string, string>): number | null {
+  const sources = [answers?.budget || '', prompt || '', ...Object.values(answers || {})];
+  for (const src of sources) {
+    if (!src) continue;
+    const capMatch = src.match(
+      /(?:under|below|max|upto|up to|within|<=|budget[^\d]{0,12})\s*(?:₹|rs\.?|inr|\$)?\s*([\d,]{3,7})/i
+    );
+    if (capMatch) {
+      const val = Number(capMatch[1].replace(/,/g, ''));
+      if (Number.isFinite(val) && val > 0) return val;
+    }
+  }
+  if (answers?.budget) {
+    const plain = answers.budget.match(/(?:₹|rs\.?|inr|\$)?\s*([\d,]{3,7})/i);
+    if (plain) {
+      const val = Number(plain[1].replace(/,/g, ''));
+      if (Number.isFinite(val) && val > 0) return val;
+    }
+  }
+  return null;
+}
+
 function pickBestListing(
   listings: ProductListing[] | undefined,
-  searchQuery?: string
+  searchQuery?: string,
+  maxBudget?: number | null
 ): ProductListing | null {
   if (!listings || listings.length === 0) return null;
   const stop = new Set(['under', 'below', 'above', 'with', 'from', 'best', 'compare', 'price', 'india']);
@@ -381,10 +404,11 @@ function pickBestListing(
     .filter((t) => t.length >= 3 && !stop.has(t));
 
   let best: ProductListing | null = null;
-  let bestScore = -1;
+  let bestScore = -Infinity;
   for (let i = 0; i < listings.length; i++) {
     const item = listings[i];
     if (!item.url || !/^https?:\/\//i.test(item.url) || item.url.includes('/sspa/click')) continue;
+    if (/\b(sponsored|promoted)\b/i.test(item.title)) continue;
     if (!Number.isFinite(item.price) || item.price <= 0) continue;
     const titleLower = item.title.toLowerCase();
     let score = Math.max(0, listings.length - i) * 0.1;
@@ -392,6 +416,15 @@ function pickBestListing(
       if (titleLower.includes(tok)) score += 3;
     }
     if (item.rating) score += 0.5;
+    if (maxBudget && maxBudget > 0) {
+      if (item.price <= maxBudget) {
+        score += 20;
+      } else if (item.price > maxBudget * 1.1) {
+        score -= 25;
+      } else {
+        score -= 10;
+      }
+    }
     if (score > bestScore) {
       bestScore = score;
       best = item;
@@ -408,7 +441,8 @@ export async function openAndScanSites(
   sites: SiteCandidate[],
   onProgress: (status: { siteId: string; step: string; done: boolean }) => void,
   searchQuery?: string,
-  fallbackSites: SiteCandidate[] = []
+  fallbackSites: SiteCandidate[] = [],
+  maxBudget?: number | null
 ): Promise<{ extractions: RawTabExtraction[]; openedTabIds: number[]; skipped: SkippedSite[] }> {
   const openedTabIds: number[] = [];
   const extractions: RawTabExtraction[] = [];
@@ -434,7 +468,7 @@ export async function openAndScanSites(
     let snap = await extractFromTab(tabId, site.name, targetUrl);
 
     if (snap.scanStatus !== 'blocked_popup' && snap.scanStatus !== 'error') {
-      const bestListing = pickBestListing(snap.listings, searchQuery);
+      const bestListing = pickBestListing(snap.listings, searchQuery, maxBudget);
       if (bestListing?.url) {
         onProgress({
           siteId: site.id,

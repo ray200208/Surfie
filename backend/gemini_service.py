@@ -420,6 +420,7 @@ def extract_options_from_tabs(req: AnalyzeRequest) -> tuple[str, list[dict], str
         "(e.g., NEVER 'Amazon.in E-commerce Platform', 'Flipkart', or 'Reliance Digital').\n"
         "- ONLY pick an IN-STOCK, AVAILABLE product with a real price. NEVER pick a product marked 'Currently unavailable', "
         "'Out of stock', or 'Sold out'.\n"
+        "- NEVER pick Sponsored/Promoted ads. Strictly respect any user budget/price cap (prefer options <= max budget). ONLY report specs explicitly stated in the tab text.\n"
         "- For product_url, ONLY copy an exact verbatim URL from 'PRODUCT LISTINGS ON PAGE:' — NEVER invent, modify, or shorten a URL. "
         "If no clean URL is listed, return null.\n"
         "For each tab (indexed 0..N-1):\n"

@@ -33,7 +33,7 @@ import { extractFromTab, jumpAndHighlightTab } from './tabExtractor';
 import {
   buildLocalOptionsFromExtractions,
   computeRecommendedDecision,
-  costBreakdownLines,
+  extraCostItems,
   extractCriteriaKeys,
   formatMoney,
   normalizePriority,
@@ -279,7 +279,7 @@ export const FullWhiteboardPage: React.FC = () => {
               </span>
             </div>
             <p className="text-[11px] text-[#64748B] truncate">
-              {session.poweredBy} • Every price &amp; spec sourced back to its product page
+              {session.poweredBy} • Base price, extra costs &amp; specs traced back to page
             </p>
           </div>
         </div>
@@ -376,7 +376,8 @@ export const FullWhiteboardPage: React.FC = () => {
                 <tr className="border-b border-[#E2E8F0] text-[#64748B]">
                   <th className="py-2.5 pr-4 font-bold">Option</th>
                   <th className="py-2.5 pr-4 font-bold">Assessment</th>
-                  <th className="py-2.5 pr-4 font-bold">True Total</th>
+                  <th className="py-2.5 pr-4 font-bold">Base Price</th>
+                  <th className="py-2.5 pr-4 font-bold">Extra Costs</th>
                   <th className="py-2.5 pr-4 font-bold">Rating</th>
                   {criteriaKeys.map((key) => (
                     <th key={key} className="py-2.5 pr-4 font-bold">
@@ -384,7 +385,7 @@ export const FullWhiteboardPage: React.FC = () => {
                     </th>
                   ))}
                   <th className="py-2.5 pr-4 font-bold">Policy</th>
-                  <th className="py-2.5 font-bold">Warnings &amp; Conflicts</th>
+                  <th className="py-2.5 font-bold">Details</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E8F0]">
@@ -395,34 +396,32 @@ export const FullWhiteboardPage: React.FC = () => {
                   const baseSrc = sources.basePrice;
                   const ratingSrc = sources.rating;
                   const policySrc = sources.policy;
-                  const unverifiedBase = opt.basePrice !== null && baseSrc?.method === 'ai-unverified';
+                  const unverifiedBase =
+                    opt.basePrice !== null && baseSrc?.method === 'ai-unverified';
+                  const extras = extraCostItems(opt);
 
                   return (
                     <tr
                       key={opt.id}
-                      onClick={() => setDrawerOptionId(opt.id)}
+                      onClick={() => {
+                        const targetSrc = baseSrc || sources.name;
+                        void handleJump(
+                          { ...opt, url: targetSrc?.url || opt.productUrl || opt.url },
+                          targetSrc?.selector || opt.sourceSelector,
+                          `${opt.name}: ${formatMoney(opt.basePrice, opt.currency)}`,
+                          isWinner ? 'success' : 'spotlight',
+                          targetSrc?.snippet || opt.name
+                        );
+                      }}
                       className={`cursor-pointer hover:bg-[#F8F9FC] ${
                         isWinner ? 'bg-[#ECFDF5]/40' : hasConflict ? 'bg-[#FEF2F2]/40' : ''
                       }`}
                     >
                       <td className="py-3 pr-4">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleJump(
-                              opt,
-                              sources.name?.selector || opt.sourceSelector,
-                              opt.name,
-                              isWinner ? 'success' : 'spotlight',
-                              sources.name?.snippet
-                            );
-                          }}
-                          className="inline-flex items-center gap-1 font-extrabold text-[#1E1B4B] hover:text-[#331E6D] hover:underline text-left cursor-pointer"
-                        >
+                        <div className="inline-flex items-center gap-1 font-extrabold text-[#1E1B4B] hover:text-[#331E6D]">
                           <span>{opt.name}</span>
                           <ArrowUpRight className="h-3 w-3 shrink-0 text-[#331E6D]" />
-                        </button>
+                        </div>
                         <div className="flex items-center gap-1.5 mt-0.5">
                           <span className="font-mono text-[10px] text-[#64748B]">{opt.domain}</span>
                           {isWinner && (
@@ -440,33 +439,26 @@ export const FullWhiteboardPage: React.FC = () => {
 
                       <td className="py-3 pr-4">
                         {opt.scores ? (
-                          <div className="space-y-1 max-w-[230px]">
-                            <div className="flex flex-wrap gap-1">
-                              {(
-                                [
-                                  ['Value', opt.scores.value, opt.scoreReasons?.value],
-                                  ['Specs', opt.scores.specs, opt.scoreReasons?.specs],
-                                  ['Fit', opt.scores.fit, opt.scoreReasons?.fit],
-                                  ['Rating', opt.scores.trust, opt.scoreReasons?.trust],
-                                ] as const
-                              ).map(([lbl, val, reason]) => {
-                                const tier = toTier(val);
-                                return (
-                                  <span
-                                    key={lbl}
-                                    title={reason}
-                                    className={`rounded-full border px-1.5 py-0.2 text-[9px] font-bold ${TIER_PILL_STYLE[tier]}`}
-                                  >
-                                    {lbl}: {tierLabel(tier)}
-                                  </span>
-                                );
-                              })}
-                            </div>
-                            {opt.scoreReasons?.value && (
-                              <div className="text-[10px] text-[#64748B] truncate">
-                                {opt.scoreReasons.value}
-                              </div>
-                            )}
+                          <div className="flex flex-wrap gap-1 max-w-[230px]">
+                            {(
+                              [
+                                ['Value', opt.scores.value, opt.scoreReasons?.value],
+                                ['Specs', opt.scores.specs, opt.scoreReasons?.specs],
+                                ['Fit', opt.scores.fit, opt.scoreReasons?.fit],
+                                ['Rating', opt.scores.trust, opt.scoreReasons?.trust],
+                              ] as const
+                            ).map(([lbl, val, reason]) => {
+                              const tier = toTier(val);
+                              return (
+                                <span
+                                  key={lbl}
+                                  title={reason}
+                                  className={`rounded-full border px-1.5 py-0.2 text-[9px] font-bold ${TIER_PILL_STYLE[tier]}`}
+                                >
+                                  {lbl}: {tierLabel(tier)}
+                                </span>
+                              );
+                            })}
                           </div>
                         ) : (
                           <span className="text-[#94A3B8]">—</span>
@@ -479,28 +471,54 @@ export const FullWhiteboardPage: React.FC = () => {
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              handleJumpSource(opt, baseSrc, 'Price');
+                              handleJumpSource(opt, baseSrc, 'Base price');
                             }}
                             className="inline-flex items-center gap-1 font-extrabold text-[#331E6D] hover:underline cursor-pointer"
                             title={`Source: ${baseSrc.snippet}`}
                           >
-                            <span>{formatMoney(opt.totalCost, opt.currency)}</span>
+                            <span>{formatMoney(opt.basePrice, opt.currency)}</span>
                             <ExternalLink className="h-3 w-3 shrink-0" />
                           </button>
                         ) : (
                           <span className="font-extrabold text-[#94A3B8]">
-                            {formatMoney(opt.totalCost, opt.currency)}
-                            {opt.totalCost !== null && (
+                            {formatMoney(opt.basePrice, opt.currency)}
+                            {opt.basePrice !== null && (
                               <span className="block text-[9px] font-semibold text-[#D97706]">
                                 {unverifiedBase ? '⚠ Unverified' : 'no source'}
                               </span>
                             )}
                           </span>
                         )}
-                        {opt.effectiveMonthly !== null && (
-                          <div className="text-[10px] font-normal text-[#64748B]">
-                            {formatMoney(opt.effectiveMonthly, opt.currency)}/mo
-                          </div>
+                      </td>
+
+                      <td className="py-3 pr-4 space-y-1">
+                        {extras.length === 0 ? (
+                          <span className="text-[#94A3B8]">None detected</span>
+                        ) : (
+                          extras.map((item) =>
+                            item.source && !item.unverified ? (
+                              <div key={item.key}>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleJumpSource(opt, item.source, item.label);
+                                  }}
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#D97706] hover:underline cursor-pointer"
+                                  title={`Source: ${item.source.snippet}`}
+                                >
+                                  <span>
+                                    {item.label}: {item.displayValue}
+                                  </span>
+                                  <ExternalLink className="h-2.5 w-2.5 shrink-0" />
+                                </button>
+                              </div>
+                            ) : (
+                              <div key={item.key} className="text-[11px] text-[#94A3B8]">
+                                {item.label}: {item.displayValue} (⚠ unverified)
+                              </div>
+                            )
+                          )
                         )}
                       </td>
 
@@ -520,9 +538,7 @@ export const FullWhiteboardPage: React.FC = () => {
                               <ExternalLink className="h-3 w-3 shrink-0" />
                             </button>
                           ) : (
-                            <span className="text-[#475569]">
-                              {opt.rating} <span className="text-[9px] text-[#94A3B8]">(no source)</span>
-                            </span>
+                            <span className="text-[#475569]">{opt.rating}</span>
                           )
                         ) : (
                           <span className="text-[#94A3B8]">Not stated</span>
@@ -534,25 +550,19 @@ export const FullWhiteboardPage: React.FC = () => {
                         const specSrc = sources[`spec:${key}` as SourcedField];
                         return (
                           <td key={key} className="py-3 pr-4">
-                            {val ? (
-                              specSrc ? (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleJumpSource(opt, specSrc, key);
-                                  }}
-                                  className="inline-flex items-center gap-1 text-[#331E6D] font-semibold hover:underline cursor-pointer text-left"
-                                  title={`Source: ${specSrc.snippet}`}
-                                >
-                                  <span>{val}</span>
-                                  <ExternalLink className="h-3 w-3 shrink-0" />
-                                </button>
-                              ) : (
-                                <span className="text-[#475569]">
-                                  {val} <span className="text-[9px] text-[#94A3B8]">(no source)</span>
-                                </span>
-                              )
+                            {val && specSrc ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleJumpSource(opt, specSrc, key);
+                                }}
+                                className="inline-flex items-center gap-1 text-[#331E6D] font-semibold hover:underline cursor-pointer text-left"
+                                title={`Source: ${specSrc.snippet}`}
+                              >
+                                <span>{val}</span>
+                                <ExternalLink className="h-3 w-3 shrink-0" />
+                              </button>
                             ) : (
                               <span className="text-[#94A3B8]">Not stated</span>
                             )}
@@ -561,56 +571,35 @@ export const FullWhiteboardPage: React.FC = () => {
                       })}
 
                       <td className="py-3 pr-4">
-                        {opt.contractOrPolicy ? (
-                          policySrc ? (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleJumpSource(opt, policySrc, 'Policy');
-                              }}
-                              className="inline-flex items-center gap-1 text-[#331E6D] font-semibold hover:underline cursor-pointer text-left"
-                              title={`Source: ${policySrc.snippet}`}
-                            >
-                              <span>{opt.contractOrPolicy}</span>
-                              <ExternalLink className="h-3 w-3 shrink-0" />
-                            </button>
-                          ) : (
-                            <span className="text-[#475569]">{opt.contractOrPolicy}</span>
-                          )
+                        {opt.contractOrPolicy && policySrc ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleJumpSource(opt, policySrc, 'Policy');
+                            }}
+                            className="inline-flex items-center gap-1 text-[#331E6D] font-semibold hover:underline cursor-pointer text-left"
+                            title={`Source: ${policySrc.snippet}`}
+                          >
+                            <span>{opt.contractOrPolicy}</span>
+                            <ExternalLink className="h-3 w-3 shrink-0" />
+                          </button>
                         ) : (
-                          <span className="italic font-semibold text-[#D97706]">
-                            Not stated on this page
-                          </span>
+                          <span className="text-[#94A3B8]">Not stated</span>
                         )}
                       </td>
 
-                      <td className="py-3 space-y-1">
-                        {hasConflict && (
-                          <div className="inline-flex items-center gap-1 rounded-full bg-[#FEF2F2] px-2 py-0.5 text-[10px] font-bold text-[#DC2626]">
-                            <ShieldAlert className="h-3 w-3" /> {opt.dealbreakerFlags![0]}
-                          </div>
-                        )}
-                        {opt.darkPatterns.length === 0 && !hasConflict ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-[#ECFDF5] px-2 py-0.5 text-[10px] font-bold text-[#059669]">
-                            <CheckCircle2 className="h-3 w-3" /> Clean
-                          </span>
-                        ) : opt.darkPatterns.length > 0 ? (
-                          opt.darkPatterns.slice(0, 2).map((dp) => (
-                            <button
-                              key={dp.id}
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleJump(opt, dp.selector, dp.label, 'warning', dp.detail);
-                              }}
-                              className="inline-flex items-center gap-1 rounded-full bg-[#FFFBEB] px-2 py-0.5 text-[10px] font-bold text-[#D97706] hover:underline cursor-pointer mr-1"
-                            >
-                              <AlertTriangle className="h-3 w-3" /> {dp.label}
-                              <ExternalLink className="h-2.5 w-2.5" />
-                            </button>
-                          ))
-                        ) : null}
+                      <td className="py-3">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setDrawerOptionId(opt.id);
+                          }}
+                          className="rounded-lg border border-[#E2E8F0] bg-[#F8F9FC] px-2.5 py-1 text-[11px] font-bold text-[#331E6D] hover:bg-[#F3F0FF] cursor-pointer"
+                        >
+                          Details
+                        </button>
                       </td>
                     </tr>
                   );
@@ -640,10 +629,14 @@ export const FullWhiteboardPage: React.FC = () => {
                 onClick={() =>
                   void handleJump(
                     selectedOption,
-                    selectedOption.sources?.name?.selector || selectedOption.sourceSelector,
+                    selectedOption.sources?.basePrice?.selector ||
+                      selectedOption.sources?.name?.selector ||
+                      selectedOption.sourceSelector,
                     selectedOption.name,
                     'spotlight',
-                    selectedOption.sources?.name?.snippet
+                    selectedOption.sources?.basePrice?.snippet ||
+                      selectedOption.sources?.name?.snippet ||
+                      selectedOption.name
                   )
                 }
                 className="inline-flex items-center gap-1 rounded-xl bg-[#331E6D] px-2.5 py-1.5 text-xs font-bold text-white cursor-pointer"
@@ -660,56 +653,60 @@ export const FullWhiteboardPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Sourced Cost Breakdown */}
+          {/* Sourced Base Price + Possible Extra Costs */}
           <div className="rounded-xl bg-[#F8F9FC] border border-[#E2E8F0] p-3 space-y-2 text-xs">
-            <div className="font-bold text-[#1E1B4B]">Sourced Cost Breakdown</div>
-            {costBreakdownLines(selectedOption).map((line) => {
-              const isTotal = line.key === 'total';
-              const hasRealSource =
-                line.source && line.source.method !== 'ai-unverified' && line.source.method !== 'computed';
-              return (
-                <div
-                  key={line.key}
-                  className={`flex items-start justify-between gap-2 ${
-                    isTotal ? 'border-t border-[#E2E8F0] pt-2 font-extrabold text-[#331E6D]' : ''
-                  }`}
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-bold text-[#1E1B4B]">Base Price</span>
+              {selectedOption.sources?.basePrice &&
+              selectedOption.sources.basePrice.method !== 'ai-unverified' ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleJumpSource(
+                      selectedOption,
+                      selectedOption.sources?.basePrice,
+                      'Base price'
+                    )
+                  }
+                  className="inline-flex items-center gap-1 font-extrabold text-sm text-[#331E6D] hover:underline cursor-pointer"
                 >
-                  <div className="min-w-0">
-                    <div className="text-[#475569]">{line.label}</div>
-                    {line.excluded && (
-                      <div className="text-[10px] font-semibold text-[#D97706]">
-                        ⚠ Unverified AI estimate (excluded from total)
-                      </div>
-                    )}
-                    {isTotal && line.source?.snippet && (
-                      <div className="text-[10px] font-normal text-[#64748B]">{line.source.snippet}</div>
+                  <span>{formatMoney(selectedOption.basePrice, selectedOption.currency)}</span>
+                  <ExternalLink className="h-3 w-3" />
+                </button>
+              ) : (
+                <span className="font-extrabold text-sm text-[#94A3B8]">
+                  {formatMoney(selectedOption.basePrice, selectedOption.currency)}
+                </span>
+              )}
+            </div>
+
+            <div className="border-t border-[#E2E8F0] pt-2 space-y-1.5">
+              <div className="font-bold text-[#475569]">Possible Extra Costs</div>
+              {extraCostItems(selectedOption).length === 0 ? (
+                <div className="text-[#94A3B8]">No extra fees detected on page.</div>
+              ) : (
+                extraCostItems(selectedOption).map((item) => (
+                  <div key={item.key} className="flex items-center justify-between gap-2">
+                    <span className="text-[#475569]">{item.label}</span>
+                    {item.source && !item.unverified ? (
+                      <button
+                        type="button"
+                        onClick={() => handleJumpSource(selectedOption, item.source, item.label)}
+                        className="inline-flex items-center gap-1 font-semibold text-[#D97706] hover:underline cursor-pointer"
+                        title={`Source: ${item.source.snippet}`}
+                      >
+                        <span>{item.displayValue}</span>
+                        <ExternalLink className="h-3 w-3" />
+                      </button>
+                    ) : (
+                      <span className="text-[#94A3B8]">
+                        {item.displayValue} {item.unverified ? '(⚠ unverified)' : '(no source)'}
+                      </span>
                     )}
                   </div>
-                  {hasRealSource ? (
-                    <button
-                      type="button"
-                      onClick={() => handleJumpSource(selectedOption, line.source, line.label)}
-                      className="inline-flex items-center gap-1 font-semibold text-[#331E6D] hover:underline cursor-pointer shrink-0"
-                      title={`Jump to source: ${line.source!.snippet}`}
-                    >
-                      <span>{line.displayValue}</span>
-                      <ExternalLink className="h-3 w-3" />
-                    </button>
-                  ) : (
-                    <span
-                      className={`font-semibold shrink-0 ${
-                        line.excluded ? 'text-[#94A3B8] line-through' : ''
-                      }`}
-                    >
-                      {line.displayValue}
-                      {!isTotal && !line.excluded && line.amount !== null && line.amount > 0 && (
-                        <span className="ml-1 text-[9px] text-[#94A3B8]">(no source)</span>
-                      )}
-                    </span>
-                  )}
-                </div>
-              );
-            })}
+                ))
+              )}
+            </div>
           </div>
 
           {/* Qualitative Metric Tiers + Reasons */}
@@ -744,33 +741,39 @@ export const FullWhiteboardPage: React.FC = () => {
 
           {/* Sourced Specifications */}
           <div className="space-y-1.5 text-xs">
-            <div className="font-bold text-[#1E1B4B]">Extracted Specifications</div>
-            {Object.entries(selectedOption.specs).map(([k, v]) => {
-              const specSrc = selectedOption.sources?.[`spec:${k}` as SourcedField];
-              return (
-                <div
-                  key={k}
-                  className="flex items-center justify-between gap-2 rounded-lg bg-[#F8F9FC] px-2.5 py-1.5"
-                >
-                  <span className="text-[#64748B]">{k}</span>
-                  {v && specSrc ? (
-                    <button
-                      type="button"
-                      onClick={() => handleJumpSource(selectedOption, specSrc, k)}
-                      className="inline-flex items-center gap-1 font-semibold text-[#331E6D] hover:underline cursor-pointer text-right"
+            <div className="font-bold text-[#1E1B4B]">Verified Specifications</div>
+            {Object.entries(selectedOption.specs).filter(([, v]) => Boolean(v)).length === 0 ? (
+              <div className="rounded-lg bg-[#F8F9FC] px-2.5 py-2 text-[#94A3B8]">
+                No verified specifications extracted from page text.
+              </div>
+            ) : (
+              Object.entries(selectedOption.specs)
+                .filter(([, v]) => Boolean(v))
+                .map(([k, v]) => {
+                  const specSrc = selectedOption.sources?.[`spec:${k}` as SourcedField];
+                  return (
+                    <div
+                      key={k}
+                      className="flex items-center justify-between gap-2 rounded-lg bg-[#F8F9FC] px-2.5 py-1.5"
                     >
-                      <span>{v}</span>
-                      <ExternalLink className="h-3 w-3 shrink-0" />
-                    </button>
-                  ) : (
-                    <span className="font-semibold text-[#1E1B4B]">
-                      {v || 'Not stated'}
-                      {v && <span className="ml-1 text-[9px] text-[#94A3B8]">(no source)</span>}
-                    </span>
-                  )}
-                </div>
-              );
-            })}
+                      <span className="text-[#64748B]">{k}</span>
+                      {specSrc ? (
+                        <button
+                          type="button"
+                          onClick={() => handleJumpSource(selectedOption, specSrc, k)}
+                          className="inline-flex items-center gap-1 font-semibold text-[#331E6D] hover:underline cursor-pointer text-right"
+                          title={`Source: ${specSrc.snippet}`}
+                        >
+                          <span>{v}</span>
+                          <ExternalLink className="h-3 w-3 shrink-0" />
+                        </button>
+                      ) : (
+                        <span className="font-semibold text-[#475569]">{v}</span>
+                      )}
+                    </div>
+                  );
+                })
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-2 text-[11px]">

@@ -173,6 +173,75 @@ function extractPageSnapshotInTab(): InjectedPageSnapshot {
   const title = document.title || domain;
   const sources: Partial<Record<SourcedField, FieldSource>> = {};
 
+  // Strict blocking-overlay check BEFORE reading background DOM or JSON-LD
+  const vw = window.innerWidth || 1280;
+  const vh = window.innerHeight || 720;
+  const blockTextRegex =
+    /log\s*in|sign\s*in|request otp|verify.*human|captcha|enter mobile|continue with/i;
+  const modalCandidates = Array.from(
+    document.querySelectorAll(
+      '[role="dialog"], [aria-modal="true"], form[action*="login" i], [id*="login" i], [class*="login" i][class*="modal" i]'
+    )
+  ).slice(0, 20);
+  let strictBlockedReason: string | null = null;
+  for (const el of modalCandidates) {
+    if (!isVisible(el)) continue;
+    const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+    if (text.length <= 15) continue;
+    const r = el.getBoundingClientRect();
+    if (blockTextRegex.test(text) || (r.width >= vw * 0.3 && r.height >= vh * 0.25)) {
+      strictBlockedReason = blockTextRegex.test(text)
+        ? 'Blocked by login or verification popup'
+        : 'Blocked by site popup modal';
+      break;
+    }
+  }
+  if (!strictBlockedReason) {
+    const fixedEls = Array.from(document.querySelectorAll('div, section, aside')).slice(0, 120);
+    for (const el of fixedEls) {
+      const style = window.getComputedStyle(el);
+      if (style.position !== 'fixed') continue;
+      if (!isVisible(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width >= vw * 0.35 && r.height >= vh * 0.35) {
+        const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (blockTextRegex.test(text)) {
+          strictBlockedReason = 'Blocked by login or verification popup';
+          break;
+        }
+      }
+    }
+  }
+  if (strictBlockedReason) {
+    return {
+      url: pageUrl,
+      domain,
+      title,
+      jsonLdSummary: '',
+      visibleText: '',
+      detectedPrices: [],
+      numericPrices: [],
+      currency: 'INR',
+      priceSelector: '',
+      specs: {},
+      rating: null,
+      contractOrPolicy: null,
+      darkPatterns: [],
+      quarantinedInjections: [],
+      addonLabel: null,
+      addonCost: 0,
+      addonPreTicked: false,
+      lateOrShippingFee: 0,
+      setupFee: 0,
+      taxPercent: 0,
+      billingCycle: 'one_time',
+      listings: [],
+      sources: {},
+      blockedByPopup: true,
+      blockedReason: strictBlockedReason,
+    };
+  }
+
   const primaryTitleEl = document.querySelector('h1, #productTitle, [data-testid*="title" i]');
   if (primaryTitleEl && isVisible(primaryTitleEl)) {
     const titleSnippet = (primaryTitleEl.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 120);
@@ -293,6 +362,27 @@ function extractPageSnapshotInTab(): InjectedPageSnapshot {
         url: pageUrl,
         selector: buildSelector(dd),
         snippet: `${k}: ${v}`.slice(0, 120),
+        method: 'dom',
+      };
+    }
+  }
+  const bulletEls = Array.from(
+    document.querySelectorAll('#feature-bullets li, [class*="spec" i] li, [class*="highlight" i] li')
+  ).slice(0, 15);
+  for (const li of bulletEls) {
+    if (Object.keys(specs).length >= 8) break;
+    if (!isVisible(li)) continue;
+    const rawLine = (li.textContent || '').replace(/\s+/g, ' ').trim();
+    const sepMatch = rawLine.match(/^([^:–—-]{2,31})\s*(?::|–|—|-)\s*(.{2,74})$/);
+    if (!sepMatch) continue;
+    const k = sepMatch[1].trim();
+    const v = sepMatch[2].trim();
+    if (k && v && !(k in specs)) {
+      specs[k] = v;
+      sources[`spec:${k}`] = {
+        url: pageUrl,
+        selector: buildSelector(li),
+        snippet: rawLine.slice(0, 120),
         method: 'dom',
       };
     }
@@ -451,8 +541,16 @@ function extractPageSnapshotInTab(): InjectedPageSnapshot {
   for (const card of cardEls) {
     if (listingLines.length >= 8) break;
     if (!isVisible(card)) continue;
+    if (
+      card.classList.contains('AdHolder') ||
+      card.getAttribute('data-component-type') === 'sp-sponsored-result' ||
+      card.querySelector('[class*="sponsored" i], [aria-label*="sponsored" i], a[href*="/sspa/click"], a[href*="ad_domain"]')
+    ) {
+      continue;
+    }
     const cardText = (card.textContent || '').replace(/\s+/g, ' ').trim();
     if (!cardText || cardText.length < 15) continue;
+    if (/\b(sponsored|promoted)\b/i.test(cardText.slice(0, 140))) continue;
     if (unavailableRegex.test(cardText)) continue;
     const priceMatch = cardText.match(singlePriceRegex);
     if (!priceMatch) continue;
@@ -528,15 +626,10 @@ function extractPageSnapshotInTab(): InjectedPageSnapshot {
     });
   }
 
-  // Extract clean visible text from primary content region (skipping nav/header/footer noise)
+  // Extract clean visible text from primary content region (innerText skips display:none nodes)
   const contentRoot =
-    document.querySelector('main, article, [role="main"]') || document.body;
-  let rawBody = '';
-  if (contentRoot) {
-    const clone = contentRoot.cloneNode(true) as Element;
-    clone.querySelectorAll('nav, header, footer, script, style, noscript').forEach((el) => el.remove());
-    rawBody = (clone.textContent || '').replace(/\s+/g, ' ').trim();
-  }
+    (document.querySelector('main, article, [role="main"]') as HTMLElement | null) || document.body;
+  let rawBody = contentRoot ? (contentRoot.innerText || '').replace(/\s+/g, ' ').trim() : '';
   if (!rawBody) {
     rawBody = (document.body?.innerText || '').replace(/\s+/g, ' ').trim();
   }
@@ -749,35 +842,70 @@ export function buildSourceLink(url: string, snippet?: string): string {
   return `${base}#:~:text=${encodeURIComponent(cleaned)}`;
 }
 
+function waitForTabLoad(tabId: number, timeoutMs = 4500): Promise<void> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      window.clearTimeout(timer);
+      resolve();
+    };
+    const onUpdated = (updatedId: number, info: { status?: string }) => {
+      if (updatedId === tabId && info.status === 'complete') {
+        window.setTimeout(finish, 350);
+      }
+    };
+    const timer = window.setTimeout(finish, timeoutMs);
+    chrome.tabs.onUpdated.addListener(onUpdated);
+  });
+}
+
 /**
  * Self-contained snippet highlighter executed via chrome.scripting.executeScript when selector fails or is absent.
  */
 function highlightSnippetInTab(snippet: string, message: string): boolean {
-  const needle = snippet.replace(/\s+/g, ' ').trim().toLowerCase();
+  const cleaned = snippet.replace(/\s+/g, ' ').trim();
+  const needle = cleaned.toLowerCase();
   if (!needle) return false;
+
+  const numMatch = cleaned.match(/([\d,]{3,}(?:\.\d{1,2})?)/);
+  const numNeedle = numMatch ? numMatch[1].toLowerCase() : '';
+  const words = needle.split(/\s+/).filter((w) => w.length >= 3);
+  const phraseNeedle = words.length >= 2 ? words.slice(0, Math.min(4, words.length)).join(' ') : '';
+
   const candidates = Array.from(
     document.querySelectorAll('h1, h2, h3, p, span, div, td, th, dd, li, a, strong, label')
   );
-  let best: Element | null = null;
-  let bestLen = Infinity;
-  for (const el of candidates) {
-    const style = window.getComputedStyle(el);
-    if (style.display === 'none' || style.visibility === 'hidden') continue;
-    const rect = el.getBoundingClientRect();
-    if (rect.width === 0 || rect.height === 0) continue;
-    const txt = (el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
-    if (txt.includes(needle) && txt.length < bestLen) {
-      best = el;
-      bestLen = txt.length;
+  const findBest = (target: string): Element | null => {
+    if (!target) return null;
+    let best: Element | null = null;
+    let bestLen = Infinity;
+    for (const el of candidates) {
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) continue;
+      const txt = (el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      if (txt.includes(target) && txt.length < bestLen) {
+        best = el;
+        bestLen = txt.length;
+      }
     }
-  }
+    return best;
+  };
+
+  const best = findBest(needle) || findBest(phraseNeedle) || findBest(numNeedle);
   if (!best) return false;
   best.scrollIntoView({ behavior: 'smooth', block: 'center' });
   const htmlEl = best as HTMLElement;
   const prevOutline = htmlEl.style.outline;
   const prevOffset = htmlEl.style.outlineOffset;
+  const prevBg = htmlEl.style.backgroundColor;
   htmlEl.style.outline = '3px solid #7C3AED';
   htmlEl.style.outlineOffset = '3px';
+  htmlEl.style.backgroundColor = 'rgba(254, 240, 138, 0.35)';
   const badge = document.createElement('div');
   badge.textContent = message || snippet;
   badge.style.cssText =
@@ -786,8 +914,9 @@ function highlightSnippetInTab(snippet: string, message: string): boolean {
   window.setTimeout(() => {
     htmlEl.style.outline = prevOutline;
     htmlEl.style.outlineOffset = prevOffset;
+    htmlEl.style.backgroundColor = prevBg;
     badge.remove();
-  }, 3000);
+  }, 3500);
   return true;
 }
 
@@ -913,6 +1042,7 @@ export async function jumpAndHighlightTab(
   }
 
   let targetTabId = tabId;
+  let navigated = false;
   if (targetTabId !== null) {
     try {
       const existing = await chrome.tabs.get(targetTabId);
@@ -921,6 +1051,7 @@ export async function jumpAndHighlightTab(
         const cleanCurrent = existing.url.split('#')[0];
         if (cleanTarget !== cleanCurrent && !cleanCurrent.startsWith(cleanTarget)) {
           await chrome.tabs.update(targetTabId, { url: buildSourceLink(url, snippet), active: true });
+          navigated = true;
         } else {
           await chrome.tabs.update(targetTabId, { active: true });
         }
@@ -941,27 +1072,33 @@ export async function jumpAndHighlightTab(
     }
     const created = await chrome.tabs.create({ url: buildSourceLink(url, snippet), active: true });
     targetTabId = created.id ?? null;
+    navigated = true;
+  }
+
+  if (targetTabId !== null && navigated) {
+    await waitForTabLoad(targetTabId);
   }
 
   let highlighted = false;
   if (targetTabId !== null && selector) {
     try {
-      await chrome.tabs.sendMessage(targetTabId, {
+      const res = (await chrome.tabs.sendMessage(targetTabId, {
         type: 'HIGHLIGHT_ELEMENT',
         payload: { selector, message, variant },
-      });
-      highlighted = true;
+      })) as { ok?: boolean } | undefined;
+      highlighted = Boolean(res?.ok);
     } catch {
       // Content script unavailable or selector stale — fall back to snippet highlighter below
     }
   }
 
-  if (targetTabId !== null && (!highlighted || !selector) && snippet && chrome.scripting) {
+  const fallbackNeedle = (snippet || '').trim() || message;
+  if (targetTabId !== null && !highlighted && fallbackNeedle && chrome.scripting) {
     try {
       await chrome.scripting.executeScript({
         target: { tabId: targetTabId },
         func: highlightSnippetInTab,
-        args: [snippet, message],
+        args: [fallbackNeedle, message],
       });
     } catch {
       // Text fragment link already navigated/highlighted if newly opened
