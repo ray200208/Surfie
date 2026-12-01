@@ -1084,13 +1084,24 @@ async function replayStep(
   }
 
   if (step.action === 'seek' && el instanceof HTMLVideoElement) {
+    // On YouTube, wait if a pre-roll ad is playing so we seek the actual video, not the ad.
+    const adWaitEnd = Date.now() + 35000;
+    while (Date.now() < adWaitEnd) {
+      const player = document.getElementById('movie_player');
+      if (!player || (!player.classList.contains('ad-showing') && !player.classList.contains('ad-interrupting'))) {
+        break;
+      }
+      await new Promise<void>((r) => window.setTimeout(r, 500));
+    }
+
+    const targetTime = Number(step.value ?? 0);
     if (el.readyState < 1) {
       await new Promise<void>((resolve) => {
         el.addEventListener('loadedmetadata', () => resolve(), { once: true });
         window.setTimeout(resolve, 5000);
       });
     }
-    el.currentTime = Number(step.value ?? 0);
+    el.currentTime = targetTime;
     return { ok: true, status: 'executed', matchedText: step.label };
   }
 
