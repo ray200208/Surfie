@@ -58,6 +58,14 @@ export interface ClarifyingQuestion {
   placeholder: string;
 }
 
+export interface DynamicWeights {
+  value: number;
+  specs: number;
+  fit: number;
+  trust: number;
+  reason: string;
+}
+
 export interface SiteCandidate {
   id: string;
   name: string;
@@ -65,6 +73,11 @@ export interface SiteCandidate {
   url: string;
   reason: string;
   defaultSelected: boolean;
+  brand?: string;
+  estimatedPrice?: number | null;
+  currency?: string;
+  fallbackUrls?: string[];
+  kind?: 'product' | 'site';
 }
 
 export interface DarkPatternFlag {
@@ -175,6 +188,8 @@ export interface CompareSessionState {
   options: WhiteboardOption[];
   recommendation: RecommendedDecision;
   priority?: ComparePriority;
+  dynamicWeights?: DynamicWeights;
+  searchProvider?: string;
   criteriaKeys?: string[];
   quarantinedInjections: QuarantinedInjection[];
   skipped?: SkippedSite[];
@@ -187,6 +202,7 @@ export interface CompareSessionState {
 export interface BackendHealth {
   online: boolean;
   geminiConfigured: boolean;
+  serperConfigured?: boolean;
   fastModel?: string;
   fallbackModels?: string[];
   liveOk?: boolean;

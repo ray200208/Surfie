@@ -4,6 +4,7 @@ import type {
   CompareCategory,
   ComparePriority,
   CompareSessionState,
+  DynamicWeights,
   FieldSource,
   RawTabExtraction,
   RecommendedDecision,
@@ -16,6 +17,7 @@ import { buildLocalClarifyPlan } from './sitePlanner';
 import {
   buildLocalOptionsFromExtractions,
   computeRecommendedDecision,
+  deriveLocalDynamicWeights,
   normalizePriority,
   recalculateOptionCost,
 } from './trueCostEngine';
@@ -137,12 +139,14 @@ export async function checkBackendHealth(baseUrl: string): Promise<BackendHealth
     const data = (await res.json()) as {
       status?: string;
       geminiConfigured?: boolean;
+      serperConfigured?: boolean;
       fastModel?: string;
       fallbackModels?: string[];
     };
     return {
       online: data.status === 'ok',
       geminiConfigured: Boolean(data.geminiConfigured),
+      serperConfigured: Boolean(data.serperConfigured),
       fastModel: data.fastModel,
       fallbackModels: data.fallbackModels,
     };
@@ -267,12 +271,109 @@ export async function requestClarify(
   }
 }
 
+export interface DiscoverPlanResult {
+  normalizedGoal: string;
+  products: SiteCandidate[];
+  weights: DynamicWeights;
+  maxBudget: number | null;
+  searchProvider: string;
+  poweredBy: string;
+  fallbackReason?: string;
+}
+
+export async function requestDiscover(
+  prompt: string,
+  category: CompareCategory,
+  answers: Record<string, string>,
+  baseUrl: string
+): Promise<DiscoverPlanResult> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 60000);
+  try {
+    const res = await fetch(`${baseUrl}/api/compare/discover`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt, category, answers }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`;
+      try {
+        const errBody = (await res.json()) as { detail?: string };
+        if (errBody?.detail) detail = errBody.detail;
+      } catch {
+        // ignore
+      }
+      throw new Error(detail);
+    }
+    const raw = (await res.json()) as {
+      normalized_goal: string;
+      products: Array<{
+        id: string;
+        name: string;
+        brand?: string;
+        reason: string;
+        estimated_price?: number | null;
+        currency?: string;
+        domain: string;
+        url: string;
+        fallback_urls?: string[];
+        default_selected: boolean;
+      }>;
+      weights: DynamicWeights;
+      max_budget?: number | null;
+      search_provider?: string;
+      powered_by?: string;
+    };
+    return {
+      normalizedGoal: raw.normalized_goal || prompt,
+      products: raw.products.map((p) => ({
+        id: p.id,
+        name: p.name,
+        brand: p.brand,
+        reason: p.reason,
+        estimatedPrice: p.estimated_price ?? null,
+        currency: p.currency || 'INR',
+        domain: p.domain,
+        url: p.url,
+        fallbackUrls: p.fallback_urls || [],
+        defaultSelected: p.default_selected,
+        kind: 'product',
+      })),
+      weights: raw.weights,
+      maxBudget: raw.max_budget ?? null,
+      searchProvider: raw.search_provider || 'Gemini Search Grounding',
+      poweredBy: raw.powered_by || 'FastAPI + Gemini Flash',
+    };
+  } catch (err) {
+    const fallbackReason =
+      err instanceof Error && err.name === 'AbortError'
+        ? 'Product discovery timed out — using site search fallback.'
+        : err instanceof Error
+          ? `Discovery fallback: ${err.message}`
+          : 'Backend unreachable — using site search fallback.';
+    const local = buildLocalClarifyPlan(prompt);
+    return {
+      normalizedGoal: local.normalizedGoal,
+      products: local.suggestedSites.map((s) => ({ ...s, kind: 'site' as const })),
+      weights: deriveLocalDynamicWeights(prompt, answers),
+      maxBudget: null,
+      searchProvider: 'Local Fallback',
+      poweredBy: local.poweredBy,
+      fallbackReason,
+    };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export interface AnalyzeResult {
   normalizedGoal: string;
   options: WhiteboardOption[];
   recommendation: RecommendedDecision;
   priorityUsed: ComparePriority;
   criteriaKeys: string[];
+  dynamicWeights?: DynamicWeights;
   poweredBy: string;
   executionLayer: 'LAYER_A_STRUCTURED' | 'LAYER_C_DOM';
   fallbackReason?: string;
@@ -401,7 +502,8 @@ export async function requestAnalyze(
   category: CompareCategory,
   answers: Record<string, string>,
   extractions: RawTabExtraction[],
-  baseUrl: string
+  baseUrl: string,
+  dynamicWeights?: DynamicWeights | null
 ): Promise<AnalyzeResult> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 60000);
@@ -410,6 +512,7 @@ export async function requestAnalyze(
       prompt,
       category,
       answers,
+      dynamic_weights: dynamicWeights ?? undefined,
       tabs: extractions.map((ext) => ({
         tab_id: ext.tabId,
         url: ext.url,
@@ -636,7 +739,8 @@ export async function requestAnalyze(
     });
 
     const priority = normalizePriority(raw.priority_used as string | undefined);
-    const ranked = computeRecommendedDecision(mappedOptions, answers, priority);
+    const activeWeights = dynamicWeights ?? undefined;
+    const ranked = computeRecommendedDecision(mappedOptions, answers, priority, activeWeights);
 
     return {
       normalizedGoal: raw.normalized_goal,
@@ -644,6 +748,7 @@ export async function requestAnalyze(
       executionLayer: raw.execution_layer || 'LAYER_C_DOM',
       priorityUsed: ranked.priorityUsed,
       criteriaKeys: raw.criteria_keys || [],
+      dynamicWeights: activeWeights,
       options: ranked.options,
       recommendation: ranked.recommendation,
     };
@@ -655,12 +760,17 @@ export async function requestAnalyze(
           ? `Backend fallback: ${err.message}`
           : 'Backend unreachable — using local fallback.';
     const local = buildLocalOptionsFromExtractions(extractions, category, answers);
+    const activeWeights = dynamicWeights ?? undefined;
+    const reRanked = activeWeights
+      ? computeRecommendedDecision(local.options, answers, local.priorityUsed, activeWeights)
+      : null;
     return {
       normalizedGoal: prompt,
-      options: local.options,
-      recommendation: local.recommendation,
-      priorityUsed: local.priorityUsed,
+      options: reRanked ? reRanked.options : local.options,
+      recommendation: reRanked ? reRanked.recommendation : local.recommendation,
+      priorityUsed: reRanked ? reRanked.priorityUsed : local.priorityUsed,
       criteriaKeys: local.criteriaKeys,
+      dynamicWeights: activeWeights,
       poweredBy: 'Local Deterministic Engine',
       executionLayer: extractions.some((e) => e.jsonLdSummary) ? 'LAYER_A_STRUCTURED' : 'LAYER_C_DOM',
       fallbackReason,

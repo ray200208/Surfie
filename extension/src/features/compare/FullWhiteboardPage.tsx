@@ -107,7 +107,8 @@ export const FullWhiteboardPage: React.FC = () => {
     const { options, recommendation, priorityUsed } = computeRecommendedDecision(
       recalculated,
       session.answers,
-      session.priority
+      session.priority,
+      session.dynamicWeights
     );
     await persist({
       ...session,
@@ -123,7 +124,8 @@ export const FullWhiteboardPage: React.FC = () => {
     const { options, recommendation, priorityUsed } = computeRecommendedDecision(
       session.options,
       session.answers,
-      nextPriority
+      nextPriority,
+      session.dynamicWeights
     );
     await persist({
       ...session,
@@ -212,7 +214,12 @@ export const FullWhiteboardPage: React.FC = () => {
         id: `opt-rescan-${Date.now()}`,
       };
       const mergedOptions = [...session.options, newOpt];
-      const ranked = computeRecommendedDecision(mergedOptions, session.answers, session.priority);
+      const ranked = computeRecommendedDecision(
+        mergedOptions,
+        session.answers,
+        session.priority,
+        session.dynamicWeights
+      );
       const nextSkipped = (session.skipped || []).filter((_, i) => i !== idx);
       await persist({
         ...session,
@@ -288,16 +295,19 @@ export const FullWhiteboardPage: React.FC = () => {
           <div className="inline-flex rounded-xl bg-[#F1F5F9] p-1 text-xs font-semibold">
             {PRIORITY_OPTIONS.map((p) => {
               const active = normalizePriority(session.priority as string | undefined) === p.id;
+              const label =
+                p.id === 'balanced' && session.dynamicWeights ? 'Smart (Prompt)' : p.label;
               return (
                 <button
                   key={p.id}
                   type="button"
+                  title={p.id === 'balanced' ? session.dynamicWeights?.reason : undefined}
                   onClick={() => void handlePriorityChange(p.id)}
                   className={`rounded-lg px-2.5 py-1 cursor-pointer ${
                     active ? 'bg-white text-[#331E6D] shadow-xs font-bold' : 'text-[#64748B]'
                   }`}
                 >
-                  {p.label}
+                  {label}
                 </button>
               );
             })}

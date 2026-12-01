@@ -31,6 +31,7 @@ import {
   probeBackendGemini,
   requestAnalyze,
   requestClarify,
+  requestDiscover,
   saveBackendUrl,
   saveCompareSession,
   saveCompareToHistory,
@@ -43,6 +44,7 @@ import type {
   CompareFlowStep,
   ComparePriority,
   CompareSessionState,
+  DynamicWeights,
   RawTabExtraction,
   ScoreTier,
   SiteCandidate,
@@ -118,6 +120,9 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
   const [selectedSiteIds, setSelectedSiteIds] = useState<string[]>([]);
   const [customSiteUrl, setCustomSiteUrl] = useState('');
   const [poweredBy, setPoweredBy] = useState('Local Deterministic Engine');
+  const [dynamicWeights, setDynamicWeights] = useState<DynamicWeights | null>(null);
+  const [searchProvider, setSearchProvider] = useState('Gemini Search Grounding');
+  const [discoveringProducts, setDiscoveringProducts] = useState(false);
 
   // Open Tabs state
   const [openTabs, setOpenTabs] = useState<OpenTabItem[]>([]);
@@ -235,9 +240,36 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
     setAnswers(defaultAnswers);
     setSites(plan.suggestedSites);
     setSelectedSiteIds(plan.suggestedSites.filter((s) => s.defaultSelected).map((s) => s.id));
+    setDynamicWeights(null);
     setPoweredBy(plan.poweredBy);
     setBusyMessage(null);
     setFlowStep('clarify');
+  };
+
+  const handleDiscoverProducts = async () => {
+    const cleaned = prompt.trim();
+    if (!cleaned) return;
+    setDiscoveringProducts(true);
+    setBusyMessage(
+      health.serperConfigured
+        ? 'Finding matching products via Serper + Gemini...'
+        : 'Finding matching products via Gemini Search Grounding...'
+    );
+    setFallbackNotice(null);
+
+    const result = await requestDiscover(cleaned, category, answers, backendUrl);
+    if (result.fallbackReason) {
+      setFallbackNotice(result.fallbackReason);
+    }
+    setNormalizedGoal(result.normalizedGoal || normalizedGoal);
+    setSites(result.products);
+    setSelectedSiteIds(result.products.filter((p) => p.defaultSelected).map((p) => p.id));
+    setDynamicWeights(result.weights);
+    setSearchProvider(result.searchProvider);
+    setPoweredBy(result.poweredBy);
+    setBusyMessage(null);
+    setDiscoveringProducts(false);
+    setFlowStep('sites');
   };
 
   const applySiteCountPreset = (count: 3 | 5) => {
@@ -245,26 +277,46 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
   };
 
   const handleAddCustomSite = () => {
-    let raw = customSiteUrl.trim();
-    if (!raw) return;
-    if (!/^https?:\/\//i.test(raw)) raw = `https://${raw}`;
-    try {
-      const parsed = new URL(raw);
-      const id = `custom-${Date.now()}`;
-      const added: SiteCandidate = {
-        id,
-        name: parsed.hostname,
-        domain: parsed.hostname,
-        url: parsed.toString(),
-        reason: 'User-approved custom site',
-        defaultSelected: true,
-      };
-      setSites((prev) => [...prev, added]);
-      setSelectedSiteIds((prev) => [...prev, id]);
-      setCustomSiteUrl('');
-    } catch {
-      setAnchorNote('Please enter a valid website URL (e.g., https://example.com).');
+    const rawInput = customSiteUrl.trim();
+    if (!rawInput) return;
+    const looksLikeUrl = /^https?:\/\//i.test(rawInput) || /\.[a-z]{2,}(\/|$)/i.test(rawInput);
+    if (looksLikeUrl) {
+      const normalized = /^https?:\/\//i.test(rawInput) ? rawInput : `https://${rawInput}`;
+      try {
+        const parsed = new URL(normalized);
+        const id = `custom-${Date.now()}`;
+        const added: SiteCandidate = {
+          id,
+          name: parsed.hostname,
+          domain: parsed.hostname.replace(/^www\./, ''),
+          url: parsed.toString(),
+          reason: 'User-added store/product URL',
+          defaultSelected: true,
+          kind: 'product',
+        };
+        setSites((prev) => [...prev, added]);
+        setSelectedSiteIds((prev) => [...prev, id]);
+        setCustomSiteUrl('');
+        return;
+      } catch {
+        // fall through to treat as product name
+      }
     }
+
+    const id = `custom-${Date.now()}`;
+    const host = /\b(usa|usd|united states)\b|\$/i.test(prompt) ? 'amazon.com' : 'amazon.in';
+    const added: SiteCandidate = {
+      id,
+      name: rawInput,
+      domain: host,
+      url: `https://www.${host}/s?k=${encodeURIComponent(rawInput)}`,
+      reason: 'Custom product added by you',
+      defaultSelected: true,
+      kind: 'product',
+    };
+    setSites((prev) => [...prev, added]);
+    setSelectedSiteIds((prev) => [...prev, id]);
+    setCustomSiteUrl('');
   };
 
   const finalizeAnalysis = async (
@@ -284,7 +336,14 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
 
     const analyzed =
       extractions.length > 0
-        ? await requestAnalyze(goalPrompt, targetCategory, userAnswers, extractions, backendUrl)
+        ? await requestAnalyze(
+            goalPrompt,
+            targetCategory,
+            userAnswers,
+            extractions,
+            backendUrl,
+            dynamicWeights
+          )
         : {
             normalizedGoal: normalizedGoal || goalPrompt,
             options: [],
@@ -317,6 +376,8 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
       options: analyzed.options,
       recommendation: analyzed.recommendation,
       priority: analyzed.priorityUsed,
+      dynamicWeights: analyzed.dynamicWeights ?? dynamicWeights ?? undefined,
+      searchProvider,
       criteriaKeys:
         analyzed.criteriaKeys.length > 0
           ? analyzed.criteriaKeys
@@ -427,7 +488,8 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
     const { options, recommendation, priorityUsed } = computeRecommendedDecision(
       session.options,
       session.answers,
-      nextPriority
+      nextPriority,
+      session.dynamicWeights
     );
     await persistSession({
       ...session,
@@ -621,7 +683,10 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
               </div>
             )}
             <p className="text-[10px] text-[#64748B]">
-              Model chain: {health.fallbackModels?.join(' → ') || health.fastModel || 'gemini-3.6-flash'}. Offline fallback stays active automatically.
+              Model chain: {health.fallbackModels?.join(' → ') || health.fastModel || 'gemini-3.6-flash'} • Serper Search:{' '}
+              <span className={health.serperConfigured ? 'font-bold text-[#059669]' : 'text-[#D97706]'}>
+                {health.serperConfigured ? 'Configured' : 'Not set (using Gemini Search Grounding)'}
+              </span>
             </p>
           </div>
         )}
@@ -963,24 +1028,35 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
 
           <button
             type="button"
-            onClick={() => setFlowStep('sites')}
-            className="pp-cta-gradient w-full inline-flex items-center justify-center gap-1 rounded-xl py-2.5 text-xs font-bold text-white shadow-xs cursor-pointer"
+            disabled={discoveringProducts || Boolean(busyMessage)}
+            onClick={() => void handleDiscoverProducts()}
+            className="pp-cta-gradient w-full inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-bold text-white shadow-xs disabled:opacity-50 cursor-pointer"
           >
-            Choose Sites to Browse <ChevronRight className="h-3.5 w-3.5" />
+            {discoveringProducts || busyMessage ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" /> {busyMessage || 'Discovering products...'}
+              </>
+            ) : (
+              <>
+                Find Matching Products <ChevronRight className="h-3.5 w-3.5" />
+              </>
+            )}
           </button>
         </div>
       )}
 
-      {/* STEP 3: DOMAIN ALLOWLIST SITE PICKER (QUICK 3 / DEEP 5) */}
+      {/* STEP 3: SHORTLISTED PRODUCTS (OR SITE FALLBACK) + DYNAMIC WEIGHTS */}
       {entryMode === 'ask' && flowStep === 'sites' && (
         <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4 shadow-xs space-y-3">
           <div className="flex items-start justify-between gap-2">
             <div>
               <span className="text-[10px] font-bold uppercase tracking-wider text-[#059669]">
-                Zero-Trust Domain Allowlist
+                {searchProvider}
               </span>
               <h3 className="text-sm font-extrabold text-[#1E1B4B]">
-                Approve Sites to Browse ({selectedSiteIds.length})
+                {sites.some((s) => s.kind === 'product')
+                  ? `Shortlisted Products (${selectedSiteIds.length})`
+                  : `Approve Sites to Browse (${selectedSiteIds.length})`}
               </h3>
             </div>
             <div className="inline-flex rounded-lg bg-[#F1F5F9] p-0.5 text-[10px] font-bold">
@@ -1005,7 +1081,36 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
             </div>
           </div>
 
-          <div className="space-y-1.5 max-h-[220px] overflow-y-auto pr-1">
+          {dynamicWeights && (
+            <div className="rounded-xl border border-[#DDD6FE] bg-[#F3F0FF]/55 p-2.5 space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-[10px] font-bold text-[#331E6D]">
+                <span>Dynamic Prompt Weights</span>
+                <div className="flex flex-wrap gap-1">
+                  {(
+                    [
+                      ['Value', dynamicWeights.value],
+                      ['Specs', dynamicWeights.specs],
+                      ['Fit', dynamicWeights.fit],
+                      ['Rating', dynamicWeights.trust],
+                    ] as const
+                  ).map(([lbl, wt]) => {
+                    const tier: ScoreTier = wt >= 0.32 ? 'high' : wt >= 0.2 ? 'med' : 'low';
+                    return (
+                      <span
+                        key={lbl}
+                        className={`rounded-full border px-1.5 py-0.2 text-[9px] font-bold ${TIER_PILL_STYLE[tier]}`}
+                      >
+                        {lbl}: {tierLabel(tier)}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+              <p className="text-[10px] text-[#475569] leading-snug">{dynamicWeights.reason}</p>
+            </div>
+          )}
+
+          <div className="space-y-1.5 max-h-[240px] overflow-y-auto pr-1">
             {sites.map((site) => {
               const checked = selectedSiteIds.includes(site.id);
               return (
@@ -1028,9 +1133,18 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
                     className="mt-0.5 h-3.5 w-3.5 accent-[#331E6D] cursor-pointer shrink-0"
                   />
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-xs font-bold text-[#1E1B4B]">{site.name}</span>
-                      <span className="font-mono text-[10px] text-[#64748B]">{site.domain}</span>
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-xs font-bold text-[#1E1B4B] leading-snug">
+                        {site.name}
+                      </span>
+                      <div className="text-right shrink-0">
+                        {site.estimatedPrice ? (
+                          <span className="block text-xs font-extrabold text-[#059669]">
+                            ~{formatMoney(site.estimatedPrice, site.currency || 'INR')}
+                          </span>
+                        ) : null}
+                        <span className="font-mono text-[10px] text-[#64748B]">{site.domain}</span>
+                      </div>
                     </div>
                     <p className="text-[10px] text-[#475569] mt-0.5">{site.reason}</p>
                   </div>
@@ -1044,7 +1158,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
               type="text"
               value={customSiteUrl}
               onChange={(e) => setCustomSiteUrl(e.target.value)}
-              placeholder="Add custom site URL (https://...)"
+              placeholder="Add product name or URL (https://...)"
               className="flex-1 rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] px-2.5 py-1.5 text-[11px] focus:border-[#331E6D] focus:bg-white focus:outline-none"
             />
             <button
@@ -1070,7 +1184,10 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
               onClick={() => void handleBrowseAndCompare()}
               className="pp-cta-gradient flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-bold text-white shadow-xs disabled:opacity-45 cursor-pointer"
             >
-              <Globe className="h-3.5 w-3.5" /> Approve &amp; Browse {selectedSiteIds.length} Sites
+              <Globe className="h-3.5 w-3.5" />{' '}
+              {sites.some((s) => s.kind === 'product')
+                ? `Verify & Compare ${selectedSiteIds.length} Products`
+                : `Approve & Browse ${selectedSiteIds.length} Sites`}
             </button>
           </div>
         </div>
@@ -1217,10 +1334,12 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
             <div className="inline-flex flex-wrap rounded-xl bg-[#F1F5F9] p-0.5 text-[10px] font-semibold">
               {PRIORITY_OPTIONS.map((p) => {
                 const active = normalizePriority(session.priority as string | undefined) === p.id;
+                const label = p.id === 'balanced' && session.dynamicWeights ? 'Smart (Prompt)' : p.label;
                 return (
                   <button
                     key={p.id}
                     type="button"
+                    title={p.id === 'balanced' ? session.dynamicWeights?.reason : undefined}
                     onClick={() => void handlePriorityChange(p.id)}
                     className={`rounded-lg px-2 py-0.5 transition-all cursor-pointer ${
                       active
@@ -1228,7 +1347,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
                         : 'text-[#64748B] hover:text-[#1E1B4B]'
                     }`}
                   >
-                    {p.label}
+                    {label}
                   </button>
                 );
               })}

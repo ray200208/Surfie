@@ -1,6 +1,7 @@
 import type {
   CompareCategory,
   ComparePriority,
+  DynamicWeights,
   FieldSource,
   RawTabExtraction,
   RecommendedDecision,
@@ -370,10 +371,53 @@ export function extractCriteriaKeys(options: WhiteboardOption[]): string[] {
   return keys;
 }
 
+export function deriveLocalDynamicWeights(
+  prompt: string,
+  answers: Record<string, string>
+): DynamicWeights {
+  const joined = `${prompt} ${Object.values(answers).join(' ')}`.toLowerCase();
+  let v = 0.3;
+  let s = 0.3;
+  let f = 0.25;
+  let t = 0.15;
+  const reasons: string[] = [];
+
+  if (/\b(cheap|budget|under|below|lowest|affordable|cost)\b/.test(joined)) {
+    v += 0.2;
+    reasons.push('budget/price cap');
+  }
+  if (/\b(spec|battery|ram|gpu|speed|ergonomic|lumbar|warranty|feature)\b/.test(joined)) {
+    s += 0.18;
+    reasons.push('spec requirements');
+  }
+  if (/\b(rating|rated|review|reliable|trusted|best)\b/.test(joined)) {
+    t += 0.16;
+    reasons.push('rating reliability');
+  }
+  if (/\b(comfort|coding|travel|gaming|avoid|without)\b|\bno\s+[a-z]/.test(joined)) {
+    f += 0.16;
+    reasons.push('use-case & constraints');
+  }
+
+  const sum = v + s + f + t;
+  const rv = Number((v / sum).toFixed(3));
+  const rs = Number((s / sum).toFixed(3));
+  const rf = Number((f / sum).toFixed(3));
+  const rt = Number(Math.max(0.05, 1 - rv - rs - rf).toFixed(3));
+  return {
+    value: rv,
+    specs: rs,
+    fit: rf,
+    trust: rt,
+    reason: `Tailored from prompt (${reasons.length ? reasons.join(', ') : 'balanced criteria'}).`,
+  };
+}
+
 export function computeRecommendedDecision(
   options: WhiteboardOption[],
   answers: Record<string, string>,
-  priorityOverride?: ComparePriority
+  priorityOverride?: ComparePriority,
+  dynamicWeights?: DynamicWeights
 ): { options: WhiteboardOption[]; recommendation: RecommendedDecision; priorityUsed: ComparePriority } {
   const priority = normalizePriority(priorityOverride ?? parsePriority(answers));
   const rankable = options.filter(
@@ -395,7 +439,18 @@ export function computeRecommendedDecision(
   }
 
   const maxBudget = parseBudget(answers);
-  const weights = PRIORITY_WEIGHTS[priority] ?? PRIORITY_WEIGHTS.balanced;
+  let weights: [number, number, number, number] =
+    PRIORITY_WEIGHTS[priority] ?? PRIORITY_WEIGHTS.balanced;
+  let dynamicReason = '';
+  if (priority === 'balanced' && dynamicWeights) {
+    const dv = Math.max(0.05, dynamicWeights.value || 0.3);
+    const ds = Math.max(0.05, dynamicWeights.specs || 0.3);
+    const df = Math.max(0.05, dynamicWeights.fit || 0.25);
+    const dt = Math.max(0.05, dynamicWeights.trust || 0.15);
+    const totalW = dv + ds + df + dt;
+    weights = [dv / totalW, ds / totalW, df / totalW, dt / totalW];
+    dynamicReason = (dynamicWeights.reason || '').trim();
+  }
   const priced = rankable.filter((o) => o.totalCost !== null);
   const minCost = priced.length ? Math.min(...priced.map((o) => o.totalCost as number)) : 0;
   const maxCost = priced.length ? Math.max(...priced.map((o) => o.totalCost as number)) : minCost;
@@ -538,7 +593,7 @@ export function computeRecommendedDecision(
   });
 
   const rationale: string[] = [
-    `Top overall match for ${priority.replace('_', ' ')} criteria.`,
+    dynamicReason || `Top overall match for ${priority.replace('_', ' ')} criteria.`,
   ];
 
   if (winner.verdictNote?.trim()) {

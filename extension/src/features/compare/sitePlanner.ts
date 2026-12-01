@@ -447,39 +447,45 @@ export async function openAndScanSites(
   const openedTabIds: number[] = [];
   const extractions: RawTabExtraction[] = [];
   const skipped: SkippedSite[] = [];
-  const usedDomains = new Set(sites.map((s) => s.domain.toLowerCase()));
-  const fallbackPool = fallbackSites.filter((s) => !usedDomains.has(s.domain.toLowerCase()));
+  const usedIds = new Set(sites.map((s) => s.id));
+  const fallbackPool = fallbackSites.filter((s) => !usedIds.has(s.id));
   let substitutions = 0;
 
-  const scanSite = async (
-    site: SiteCandidate
+  const scanUrlForCandidate = async (
+    site: SiteCandidate,
+    candidateUrl: string,
+    candidateDomain: string
   ): Promise<{ snap: RawTabExtraction | null; targetUrl: string; tabId: number | null }> => {
-    const targetUrl = ensureSearchUrl(site.url, site.domain, searchQuery);
-    onProgress({ siteId: site.id, step: `Opening ${site.domain}...`, done: false });
+    const matchQuery = site.kind === 'product' ? site.name : searchQuery;
+    const targetUrl =
+      site.kind === 'product' && candidateUrl.startsWith('http')
+        ? candidateUrl
+        : ensureSearchUrl(candidateUrl, candidateDomain, matchQuery);
+    onProgress({ siteId: site.id, step: `Opening ${candidateDomain}...`, done: false });
     const created = await chrome.tabs.create({ url: targetUrl, active: false });
     const tabId = created.id ?? null;
     if (tabId === null) {
       return { snap: null, targetUrl, tabId: null };
     }
     openedTabIds.push(tabId);
-    onProgress({ siteId: site.id, step: `Waiting for ${site.domain} to load...`, done: false });
+    onProgress({ siteId: site.id, step: `Waiting for ${candidateDomain} to load...`, done: false });
     await waitForTabComplete(tabId);
-    onProgress({ siteId: site.id, step: `Extracting listings from ${site.domain}...`, done: false });
+    onProgress({ siteId: site.id, step: `Extracting ${candidateDomain}...`, done: false });
     let snap = await extractFromTab(tabId, site.name, targetUrl);
 
     if (snap.scanStatus !== 'blocked_popup' && snap.scanStatus !== 'error') {
-      const bestListing = pickBestListing(snap.listings, searchQuery, maxBudget);
-      if (bestListing?.url) {
+      const bestListing = pickBestListing(snap.listings, matchQuery, maxBudget);
+      if (bestListing?.url && looksLikeSearchUrl(snap.url || targetUrl)) {
         onProgress({
           siteId: site.id,
-          step: `Opening product page on ${site.domain}...`,
+          step: `Opening product page on ${candidateDomain}...`,
           done: false,
         });
         await chrome.tabs.update(tabId, { url: bestListing.url });
         await waitForTabComplete(tabId);
         onProgress({
           siteId: site.id,
-          step: `Extracting product specs & sources on ${site.domain}...`,
+          step: `Extracting product specs & sources on ${candidateDomain}...`,
           done: false,
         });
         snap = await extractFromTab(tabId, bestListing.title || site.name, bestListing.url);
@@ -497,6 +503,42 @@ export async function openAndScanSites(
     return { snap, targetUrl, tabId };
   };
 
+  const scanSite = async (
+    site: SiteCandidate
+  ): Promise<{ snap: RawTabExtraction | null; targetUrl: string; tabId: number | null }> => {
+    let result = await scanUrlForCandidate(site, site.url, site.domain);
+    if (
+      (!result.snap ||
+        result.snap.scanStatus === 'blocked_popup' ||
+        result.snap.scanStatus === 'error') &&
+      site.fallbackUrls?.length
+    ) {
+      for (const altUrl of site.fallbackUrls) {
+        let altDomain = site.domain;
+        try {
+          altDomain = new URL(altUrl).hostname.replace(/^www\./, '') || site.domain;
+        } catch {
+          // ignore
+        }
+        onProgress({
+          siteId: site.id,
+          step: `Trying alternate store (${altDomain}) for ${site.name.slice(0, 24)}...`,
+          done: false,
+        });
+        const altRes = await scanUrlForCandidate(site, altUrl, altDomain);
+        if (
+          altRes.snap &&
+          altRes.snap.scanStatus !== 'blocked_popup' &&
+          altRes.snap.scanStatus !== 'error'
+        ) {
+          return altRes;
+        }
+        result = altRes;
+      }
+    }
+    return result;
+  };
+
   for (const site of sites) {
     const { snap, targetUrl, tabId } = await scanSite(site);
     if (!snap || snap.scanStatus === 'blocked_popup' || snap.scanStatus === 'error') {
@@ -510,7 +552,7 @@ export async function openAndScanSites(
 
       if (substitutions < 2 && fallbackPool.length > 0) {
         const replacement = fallbackPool.shift()!;
-        usedDomains.add(replacement.domain.toLowerCase());
+        usedIds.add(replacement.id);
         substitutions += 1;
         onProgress({
           siteId: site.id,
