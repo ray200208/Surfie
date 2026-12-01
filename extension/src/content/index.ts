@@ -696,11 +696,36 @@ function findByTargetText(step: WorkflowStep): Element | null {
   return null;
 }
 
-/** Resolve the recorded element: targetText → selector → id → XPath → stable attributes → exact text. */
+/** Resolve the recorded element: targetText → open dialog → selector → id → XPath → stable attributes → exact text. */
 function resolveStepElement(step: WorkflowStep): Element | null {
   if (step.targetText) {
-    const byTextTarget = findByTargetText(step);
-    if (byTextTarget) return byTextTarget;
+    // Strictly match by overridden/requested targetText (e.g. Assignment Name) without falling back to an old recorded URL/selector.
+    return findByTargetText(step);
+  }
+
+  // If a modal dialog (e.g. Google Classroom's "Hand in your work?" dialog) is open, prefer matching
+  // click targets inside the topmost visible dialog so we don't click the obscured button behind it.
+  if (step.action === 'click') {
+    const openDialogs = Array.from(
+      document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')
+    ).filter((d) => !d.closest('#pandapilot-shadow-root') && isRenderedElement(d));
+    if (openDialogs.length) {
+      const topDialog = openDialogs[openDialogs.length - 1];
+      const wantBtn = lc(step.label || step.target?.text || step.target?.ariaLabel);
+      if (wantBtn) {
+        const dialogButtons = Array.from(
+          topDialog.querySelectorAll('button, [role="button"], a[href], input[type="submit"], input[type="button"]')
+        ).filter((el) => isRenderedElement(el));
+        const exactDialogBtn = dialogButtons.find(
+          (el) => lc(el.textContent) === wantBtn || lc(el.getAttribute('aria-label')) === wantBtn
+        );
+        if (exactDialogBtn) return exactDialogBtn;
+        const partialDialogBtn = dialogButtons.find(
+          (el) => lc(el.textContent).includes(wantBtn) || lc(el.getAttribute('aria-label')).includes(wantBtn)
+        );
+        if (partialDialogBtn) return partialDialogBtn;
+      }
+    }
   }
 
   const t = step.target;
