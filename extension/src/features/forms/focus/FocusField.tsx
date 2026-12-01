@@ -196,6 +196,11 @@ export default function FocusField({ field, onChange, onEnter }: FocusFieldProps
         {field.source && <SourceBadge source={field.source} />}
       </div>
       {control}
+      {field.inputType === 'date' && (
+        <p className="text-[10px] font-medium text-[#64748B]">
+          Pick from the calendar — Surfie formats it automatically{field.dateFormatHint ? ` (${field.dateFormatHint})` : ''} for the page.
+        </p>
+      )}
       {field.consent && (
         <p className="text-[10px] font-medium text-[#D97706]">You must tick this yourself.</p>
       )}

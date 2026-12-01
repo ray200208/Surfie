@@ -10,6 +10,10 @@ import type {
 import { getSensitiveFieldReason, isOtpInputMetadata } from '../features/forms/focus/fieldSafety';
 
 const MAX_FIELDS = 500;
+const SURFIE_ID_ATTR = 'data-surfie-field-id';
+const GENERIC_OR_HASHED_NAME = /^(form_?input|input_?\d*|field_?\d*|entry\.\d+|[a-f0-9]{8,}|[a-z0-9_-]{16,})$/i;
+
+type ControlElement = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLElement;
 
 interface ScanContext {
   elements: ScannedField[];
@@ -18,11 +22,12 @@ interface ScanContext {
   visitedRoots: Set<Document | ShadowRoot>;
   scannedControls: number;
   nextId: number;
+  nextTagId: number;
   pageTitle: string;
 }
 
 interface Candidate {
-  element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+  element: ControlElement;
   root: Document | ShadowRoot;
   selector: string;
   label: string;
@@ -38,6 +43,10 @@ interface Candidate {
   kind: ScannedFieldKind;
   inputType: string;
   options: ScannedOption[];
+  nearbyText: string;
+  customWidget?: boolean;
+  ariaGroupKey?: string;
+  ariaGroupLabel?: string;
 }
 
 function isInput(el: Element): el is HTMLInputElement {
@@ -50,6 +59,16 @@ function isTextArea(el: Element): el is HTMLTextAreaElement {
 
 function isSelect(el: Element): el is HTMLSelectElement {
   return el.tagName.toLowerCase() === 'select';
+}
+
+function isAriaToggle(el: Element): boolean {
+  const role = el.getAttribute('role')?.toLowerCase();
+  return (role === 'radio' || role === 'checkbox') && el instanceof HTMLElement;
+}
+
+function isAriaSelect(el: Element): boolean {
+  const role = el.getAttribute('role')?.toLowerCase();
+  return (role === 'combobox' || role === 'listbox') && el instanceof HTMLElement;
 }
 
 function rootQuery(root: Document | ShadowRoot, selector: string): Element[] {
@@ -73,7 +92,21 @@ function selectorMatches(root: Document | ShadowRoot, selector: string): number 
   }
 }
 
+function tagElement(element: Element, context: ScanContext): string {
+  const existing = element.getAttribute(SURFIE_ID_ATTR);
+  if (existing) return existing;
+  const tagId = `sf-${context.nextTagId++}`;
+  element.setAttribute(SURFIE_ID_ATTR, tagId);
+  return tagId;
+}
+
 function buildUniqueSelector(element: Element, root: Document | ShadowRoot): string {
+  const surfieId = element.getAttribute(SURFIE_ID_ATTR);
+  if (surfieId) {
+    const bySurfieId = `[${SURFIE_ID_ATTR}="${escapeCss(surfieId)}"]`;
+    if (selectorMatches(root, bySurfieId) === 1) return bySurfieId;
+  }
+
   if (element.id) {
     const byId = `#${escapeCss(element.id)}`;
     if (selectorMatches(root, byId) === 1) return byId;
@@ -121,42 +154,142 @@ function textFromIds(root: Document | ShadowRoot, ids: string): string {
     .join(' ');
 }
 
+function formatAutocompleteHint(autocomplete: string): string {
+  const token = autocomplete
+    .trim()
+    .split(/\s+/)
+    .filter((part) => part && part !== 'on' && part !== 'off' && !part.startsWith('section-'))
+    .pop();
+  if (!token) return '';
+  const cleaned = token.replace(/[-_]+/g, ' ').trim();
+  return cleaned ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1) : '';
+}
+
+function cleanLabelText(raw: string | null | undefined): string {
+  return (raw ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+}
+
+function wrapperLabelFallback(el: Element): string {
+  let wrapper = el.parentElement;
+  for (let depth = 0; depth < 3 && wrapper; depth += 1) {
+    const controlsInWrapper = wrapper.querySelectorAll('input, select, textarea, [role="radio"], [role="checkbox"]');
+    if (controlsInWrapper.length > 1) break;
+
+    let prev = wrapper.previousElementSibling;
+    while (prev) {
+      if (!prev.querySelector('input, select, textarea, [role="radio"], [role="checkbox"]')) {
+        const text = cleanLabelText(prev.textContent);
+        if (text) return text;
+      }
+      prev = prev.previousElementSibling;
+    }
+
+    for (const child of Array.from(wrapper.children)) {
+      if (child === el || child.contains(el)) continue;
+      if (child.querySelector('input, select, textarea, [role="radio"], [role="checkbox"]')) continue;
+      const text = cleanLabelText(child.textContent);
+      if (text) return text;
+    }
+    wrapper = wrapper.parentElement;
+  }
+  return '';
+}
+
+function geometricLabelFallback(el: Element): string {
+  const container = el.parentElement?.parentElement ?? el.parentElement;
+  if (!container) return '';
+  const targetRect = el.getBoundingClientRect();
+  if (targetRect.width === 0 && targetRect.height === 0) return '';
+
+  let bestText = '';
+  let bestDistance = 64;
+  const candidates = container.querySelectorAll('label, span, p, div, legend, h1, h2, h3, h4, h5, h6');
+  for (const node of Array.from(candidates)) {
+    if (node === el || node.contains(el) || el.contains(node)) continue;
+    if (node.querySelector('input, select, textarea, [role="radio"], [role="checkbox"]')) continue;
+    const text = cleanLabelText(node.textContent);
+    if (!text) continue;
+    const rect = node.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) continue;
+
+    const isAbove = rect.bottom <= targetRect.top + 4 && targetRect.top - rect.bottom <= bestDistance &&
+      Math.abs(rect.left - targetRect.left) <= 120;
+    const isLeft = rect.right <= targetRect.left + 4 && targetRect.left - rect.right <= bestDistance &&
+      Math.abs(rect.top - targetRect.top) <= 24;
+
+    if (isAbove || isLeft) {
+      const distance = isAbove ? targetRect.top - rect.bottom : targetRect.left - rect.right;
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        bestText = text;
+      }
+    }
+  }
+  return bestText;
+}
+
 function resolveLabel(el: Element, root: Document | ShadowRoot): string {
   if (el.id) {
     try {
       const label = root.querySelector(`label[for="${escapeCss(el.id)}"]`);
-      if (label?.textContent?.trim()) return label.textContent.trim();
+      if (label?.textContent?.trim()) return cleanLabelText(label.textContent);
     } catch {
       // Continue through the label fallbacks.
     }
   }
 
-  const wrapping = el.closest('label')?.textContent?.trim();
+  const wrapping = cleanLabelText(el.closest('label')?.textContent);
   if (wrapping) return wrapping;
 
   const ariaLabelledBy = el.getAttribute('aria-labelledby');
   if (ariaLabelledBy) {
-    const labelledText = textFromIds(root, ariaLabelledBy);
+    const labelledText = cleanLabelText(textFromIds(root, ariaLabelledBy));
     if (labelledText) return labelledText;
   }
 
-  const ariaLabel = el.getAttribute('aria-label')?.trim();
+  const ariaLabel = cleanLabelText(el.getAttribute('aria-label'));
   if (ariaLabel) return ariaLabel;
 
-  const fieldsetLegend = el.closest('fieldset')?.querySelector(':scope > legend')?.textContent?.trim();
+  if (isAriaToggle(el)) {
+    const ownText = cleanLabelText(el.textContent);
+    if (ownText) return ownText;
+  }
+
+  const fieldsetLegend = cleanLabelText(el.closest('fieldset')?.querySelector(':scope > legend')?.textContent);
   if (fieldsetLegend) return fieldsetLegend;
 
-  const placeholder = el.getAttribute('placeholder')?.trim();
+  const placeholder = cleanLabelText(el.getAttribute('placeholder'));
   if (placeholder) return placeholder;
+
+  const ariaDescribedBy = el.getAttribute('aria-describedby');
+  if (ariaDescribedBy) {
+    const describedText = cleanLabelText(textFromIds(root, ariaDescribedBy));
+    if (describedText) return describedText;
+  }
+
+  const title = cleanLabelText(el.getAttribute('title'));
+  if (title) return title;
 
   let sibling = el.previousElementSibling;
   while (sibling) {
-    const text = sibling.textContent?.trim();
-    if (text) return text.slice(0, 120);
+    const text = cleanLabelText(sibling.textContent);
+    if (text) return text;
     sibling = sibling.previousElementSibling;
   }
 
-  return el.getAttribute('name')?.trim() || 'Form field';
+  const wrapperText = wrapperLabelFallback(el);
+  if (wrapperText) return wrapperText;
+
+  const nearbyText = geometricLabelFallback(el);
+  if (nearbyText) return nearbyText;
+
+  const rawName = el.getAttribute('name')?.trim() ?? '';
+  if (rawName && !GENERIC_OR_HASHED_NAME.test(rawName)) return rawName;
+
+  const autocompleteHint = formatAutocompleteHint(el.getAttribute('autocomplete') ?? '');
+  if (autocompleteHint) return autocompleteHint;
+
+  return rawName || 'Form field';
 }
 
 function precedingHeading(el: Element): string {
@@ -209,8 +342,21 @@ function hasHiddenAncestor(el: Element): boolean {
   return false;
 }
 
+function hasVisibleAssociatedLabel(el: Element, root: Document | ShadowRoot): boolean {
+  if (el.id) {
+    try {
+      const explicitLabel = root.querySelector(`label[for="${escapeCss(el.id)}"]`);
+      if (explicitLabel && !hasHiddenAncestor(explicitLabel)) return true;
+    } catch {
+      // Ignore invalid selector.
+    }
+  }
+  const wrappingLabel = el.closest('label');
+  return Boolean(wrappingLabel && !hasHiddenAncestor(wrappingLabel));
+}
+
 function sensitiveReason(
-  el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
+  el: ControlElement,
   label: string
 ): string | null {
   const style = el.ownerDocument.defaultView?.getComputedStyle(el) as
@@ -282,20 +428,152 @@ function visibleOptions(el: HTMLSelectElement, root: Document | ShadowRoot): Sca
     }));
 }
 
+function ariaGroupInfo(el: Element, root: Document | ShadowRoot): { key?: string; label?: string } {
+  const radioGroup = el.closest('[role="radiogroup"], [role="group"]');
+  if (!radioGroup) return {};
+  const labelledBy = radioGroup.getAttribute('aria-labelledby');
+  const groupLabel =
+    (labelledBy ? cleanLabelText(textFromIds(root, labelledBy)) : '') ||
+    cleanLabelText(radioGroup.getAttribute('aria-label')) ||
+    precedingHeading(radioGroup);
+  const groupId = radioGroup.id || radioGroup.getAttribute(SURFIE_ID_ATTR) || groupLabel;
+  return {
+    key: groupId || undefined,
+    label: groupLabel || undefined,
+  };
+}
+
+function collectSafeText(node: Element, excludeControl: Element): string {
+  const parts: string[] = [];
+  const walker = node.ownerDocument.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+  let current = walker.nextNode();
+  while (current) {
+    const parent = current.parentElement;
+    if (
+      parent &&
+      !excludeControl.contains(parent) &&
+      !parent.closest('input, textarea, select, script, style, noscript, [hidden]')
+    ) {
+      const text = current.textContent?.replace(/\s+/g, ' ').trim();
+      if (text) parts.push(text);
+    }
+    if (parts.join(' ').length >= 240) break;
+    current = walker.nextNode();
+  }
+  return parts.join(' ').slice(0, 240).trim();
+}
+
+function nearbyTextFor(el: Element): string {
+  let wrapper = el.parentElement;
+  let best = '';
+  for (let depth = 0; depth < 3 && wrapper; depth += 1) {
+    const controlCount = wrapper.querySelectorAll(
+      'input, select, textarea, [role="radio"], [role="checkbox"], [role="combobox"], [role="listbox"]'
+    ).length;
+    if (controlCount > 2) break;
+    const text = collectSafeText(wrapper, el);
+    if (text.length > best.length) best = text;
+    if (best.length >= 40) break;
+    wrapper = wrapper.parentElement;
+  }
+  return best;
+}
+
+function ariaSelectOptions(el: Element, root: Document | ShadowRoot): ScannedOption[] {
+  const ownedIds = (el.getAttribute('aria-controls') || el.getAttribute('aria-owns') || '')
+    .split(/\s+/)
+    .filter(Boolean);
+  const containers: Element[] = [el];
+  for (const id of ownedIds) {
+    try {
+      const controlled = root.querySelector(`#${escapeCss(id)}`);
+      if (controlled) containers.push(controlled);
+    } catch {
+      // Ignore invalid selector.
+    }
+  }
+  const seen = new Set<string>();
+  const options: ScannedOption[] = [];
+  for (const container of containers) {
+    for (const opt of Array.from(container.querySelectorAll('[role="option"]'))) {
+      const label = cleanLabelText(opt.textContent);
+      const value = opt.getAttribute('data-value') ?? opt.getAttribute('value') ?? label;
+      if (!label || seen.has(value)) continue;
+      seen.add(value);
+      options.push({ value, label, selector: buildUniqueSelector(opt, root) });
+    }
+  }
+  return options;
+}
+
 function createCandidate(
-  el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
+  el: ControlElement,
   root: Document | ShadowRoot,
   label: string
 ): Candidate | null {
   const selector = buildUniqueSelector(el, root);
   const placeholder = el.getAttribute('placeholder') ?? '';
   const name = el.getAttribute('name') ?? '';
+  const groupHint = groupHintFor(el);
+  const nearbyText = nearbyTextFor(el);
+
+  if (isAriaSelect(el) && !isInput(el) && !isSelect(el) && !isTextArea(el)) {
+    const options = ariaSelectOptions(el, root);
+    const isMulti = el.getAttribute('aria-multiselectable') === 'true';
+    return {
+      element: el,
+      root,
+      selector,
+      label,
+      placeholder,
+      name,
+      type: isMulti ? 'select-multiple' : 'select',
+      autocomplete: '',
+      required: el.getAttribute('aria-required') === 'true',
+      disabled: el.getAttribute('aria-disabled') === 'true',
+      readOnly: el.getAttribute('aria-readonly') === 'true',
+      hasValue: false,
+      groupHint,
+      kind: isMulti ? 'multiselect' : 'select',
+      inputType: isMulti ? 'multiselect' : 'select',
+      options,
+      nearbyText,
+      customWidget: options.length === 0,
+    };
+  }
+
+  if (isAriaToggle(el) && !isInput(el) && !isSelect(el) && !isTextArea(el)) {
+    const role = el.getAttribute('role')?.toLowerCase() === 'radio' ? 'radio' : 'checkbox';
+    const optionValue = el.getAttribute('data-value') ?? el.getAttribute('value') ?? label;
+    const group = role === 'radio' ? ariaGroupInfo(el, root) : {};
+    return {
+      element: el,
+      root,
+      selector,
+      label,
+      placeholder,
+      name,
+      type: role,
+      autocomplete: '',
+      required: el.getAttribute('aria-required') === 'true',
+      disabled: el.getAttribute('aria-disabled') === 'true',
+      readOnly: el.getAttribute('aria-readonly') === 'true',
+      hasValue: el.getAttribute('aria-checked') === 'true',
+      groupHint,
+      kind: role === 'radio' ? 'radio-group' : 'checkbox',
+      inputType: role,
+      options: [{ value: optionValue, label, selector }],
+      nearbyText,
+      ariaGroupKey: group.key,
+      ariaGroupLabel: group.label,
+    };
+  }
+
   const type = isInput(el) ? (el.getAttribute('type') ?? 'text').toLowerCase() :
     isSelect(el) ? (el.multiple ? 'select-multiple' : 'select') : 'textarea';
   const required = el.hasAttribute('required') || el.getAttribute('aria-required') === 'true';
-  const disabled = 'disabled' in el && el.disabled;
-  const readOnly = 'readOnly' in el && el.readOnly;
-  const groupHint = groupHintFor(el);
+  const disabled = 'disabled' in el && Boolean(el.disabled);
+  const readOnly = 'readOnly' in el && Boolean(el.readOnly);
   const options = isSelect(el)
     ? visibleOptions(el, root)
     : isInput(el) && (type === 'checkbox' || type === 'radio')
@@ -320,6 +598,7 @@ function createCandidate(
       kind: el.multiple ? 'multiselect' : 'select',
       inputType: el.multiple ? 'multiselect' : 'select',
       options,
+      nearbyText,
     };
   }
   if (isTextArea(el)) {
@@ -340,37 +619,49 @@ function createCandidate(
       kind: 'textarea',
       inputType: 'textarea',
       options,
+      nearbyText,
     };
   }
 
+  const inputEl = el as HTMLInputElement;
   const kind: ScannedFieldKind = type === 'checkbox' ? 'checkbox' : type === 'radio' ? 'radio-group' : 'text';
   return {
-    element: el,
+    element: inputEl,
     root,
     selector,
     label,
     placeholder,
     name,
     type,
-    autocomplete: el.getAttribute('autocomplete') ?? '',
+    autocomplete: inputEl.getAttribute('autocomplete') ?? '',
     required,
     disabled,
     readOnly,
-    hasValue: type === 'checkbox' || type === 'radio' ? el.checked : el.value !== '',
+    hasValue: type === 'checkbox' || type === 'radio' ? inputEl.checked : inputEl.value !== '',
     groupHint,
     kind,
     inputType: ['email', 'tel', 'number', 'date'].includes(type) ? type : 'text',
     options,
+    nearbyText,
   };
 }
 
-function isSkippedControl(el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): boolean {
+function isSkippedControl(el: ControlElement, root: Document | ShadowRoot): boolean {
   if (isInput(el) && (el.getAttribute('type') ?? '').toLowerCase() === 'hidden') return false;
-  if (hasHiddenAncestor(el)) return true;
   if (isInput(el)) {
     const type = (el.getAttribute('type') ?? 'text').toLowerCase();
     if (['submit', 'button', 'reset', 'image'].includes(type)) return true;
+    if ((type === 'radio' || type === 'checkbox') && hasHiddenAncestor(el)) {
+      return !hasVisibleAssociatedLabel(el, root);
+    }
   }
+  if (isAriaToggle(el) && !isInput(el) && el.querySelector('input[type="radio"], input[type="checkbox"]')) {
+    return true;
+  }
+  if (isAriaSelect(el) && !isInput(el) && !isSelect(el) && el.querySelector('input, select, textarea')) {
+    return true;
+  }
+  if (hasHiddenAncestor(el)) return true;
   return false;
 }
 
@@ -384,8 +675,10 @@ function groupCandidates(candidates: Candidate[], context: ScanContext): void {
 
   candidates.forEach((candidate) => {
     const type = candidate.type;
-    if (!candidate.name || (type !== 'radio' && type !== 'checkbox')) return;
-    const key = `${candidate.root === document ? 'document' : 'root'}|${type}|${candidate.name}`;
+    if (type !== 'radio' && type !== 'checkbox') return;
+    const groupKey = candidate.name || candidate.ariaGroupKey;
+    if (!groupKey) return;
+    const key = `${candidate.root === document ? 'document' : 'root'}|${type}|${groupKey}`;
     const group = grouped.get(key) ?? [];
     group.push(candidate);
     grouped.set(key, group);
@@ -399,12 +692,13 @@ function groupCandidates(candidates: Candidate[], context: ScanContext): void {
     const selector = group.map((candidate) => candidate.selector).join(', ');
     const options = group.flatMap((candidate) => candidate.options);
     const legend = first.element.closest('fieldset')?.querySelector(':scope > legend')?.textContent?.trim();
+    const safeName = first.name && !GENERIC_OR_HASHED_NAME.test(first.name) ? first.name : '';
     context.elements.push({
       id: `focus-scan-${context.nextId++}`,
       selector,
       kind,
       inputType: optionType,
-      label: legend || first.name || first.label,
+      label: legend || first.ariaGroupLabel || safeName || first.groupHint || first.label,
       placeholder: '',
       name: first.name,
       required: group.some((candidate) => candidate.required),
@@ -414,6 +708,7 @@ function groupCandidates(candidates: Candidate[], context: ScanContext): void {
       groupHint: first.groupHint,
       autocomplete: first.autocomplete,
       options,
+      nearbyText: first.nearbyText,
     });
     group.forEach((candidate) => emitted.add(candidate));
   }
@@ -435,6 +730,8 @@ function groupCandidates(candidates: Candidate[], context: ScanContext): void {
       groupHint: candidate.groupHint,
       autocomplete: candidate.autocomplete,
       options: candidate.options,
+      nearbyText: candidate.nearbyText,
+      ...(candidate.customWidget ? { customWidget: true } : {}),
     });
   }
 }
@@ -443,7 +740,10 @@ function scanRoot(root: Document | ShadowRoot, context: ScanContext): void {
   if (context.visitedRoots.has(root) || context.stats.capped) return;
   context.visitedRoots.add(root);
   const candidates: Candidate[] = [];
-  const controls = rootQuery(root, 'input, select, textarea');
+  const controls = rootQuery(
+    root,
+    'input, select, textarea, [role="radio"], [role="checkbox"], [role="combobox"], [role="listbox"]'
+  );
   const otpBoxes = findOtpRows(root);
 
   for (const node of controls) {
@@ -451,26 +751,30 @@ function scanRoot(root: Document | ShadowRoot, context: ScanContext): void {
       context.stats.capped = true;
       break;
     }
-    if (!isInput(node) && !isSelect(node) && !isTextArea(node)) continue;
-    if (isSkippedControl(node)) continue;
+    if (!isInput(node) && !isSelect(node) && !isTextArea(node) && !isAriaToggle(node) && !isAriaSelect(node)) {
+      continue;
+    }
+    const controlNode = node as ControlElement;
+    if (isSkippedControl(controlNode, root)) continue;
     context.scannedControls += 1;
 
-    const label = resolveLabel(node, root);
-    const reason = sensitiveReason(node, label);
+    const label = resolveLabel(controlNode, root);
+    const reason = sensitiveReason(controlNode, label);
     if (reason) {
       appendExcluded(context, label, reason);
       continue;
     }
-    if (isInput(node) && otpBoxes.has(node)) {
+    if (isInput(controlNode) && otpBoxes.has(controlNode)) {
       appendExcluded(context, label || 'One-time code', 'one-time code entry');
       continue;
     }
-    if (isInput(node) && (node.getAttribute('type') ?? '').toLowerCase() === 'file') {
+    if (isInput(controlNode) && (controlNode.getAttribute('type') ?? '').toLowerCase() === 'file') {
       appendExcluded(context, label, 'file upload, you choose the file');
       continue;
     }
 
-    const candidate = createCandidate(node, root, label);
+    tagElement(controlNode, context);
+    const candidate = createCandidate(controlNode, root, label);
     if (candidate) candidates.push(candidate);
   }
   groupCandidates(candidates, context);
@@ -505,6 +809,7 @@ function scanPage(): FocusScanPageResponse {
     visitedRoots: new Set(),
     scannedControls: 0,
     nextId: 0,
+    nextTagId: 0,
     pageTitle: document.title || window.location.hostname,
   };
   scanRoot(document, context);
@@ -514,6 +819,7 @@ function scanPage(): FocusScanPageResponse {
     excluded: context.excluded,
     stats: context.stats,
     pageTitle: context.pageTitle,
+    pageUrl: `${window.location.origin}${window.location.pathname}`,
   };
 }
 

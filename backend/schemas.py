@@ -133,3 +133,37 @@ class AnalyzeResponse(BaseModel):
 class TtsRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=1200)
     language: Literal["en", "hi", "ta"] | None = None
+
+
+FormVaultKey = Literal["fullName", "email", "phone", "institution", "usn", "none"]
+FormLanguageCode = Literal["EN", "HI", "TA"]
+
+
+class FormFieldMetadataInput(BaseModel):
+    id: str = Field(..., min_length=1, max_length=80)
+    label: str = Field(default="", max_length=160)
+    nearby_text: str = Field(default="", max_length=300)
+    group_hint: str = Field(default="", max_length=120)
+    kind: str = Field(default="text", max_length=40)
+    input_type: str = Field(default="text", max_length=40)
+    autocomplete: str = Field(default="", max_length=80)
+    placeholder: str = Field(default="", max_length=160)
+    options: list[str] = Field(default_factory=list, max_length=20)
+
+
+class FormClassifyRequest(BaseModel):
+    language: FormLanguageCode = "EN"
+    page_title: str = Field(default="", max_length=160)
+    fields: list[FormFieldMetadataInput] = Field(..., min_length=1, max_length=80)
+
+
+class FormFieldClassification(BaseModel):
+    id: str
+    vault_key: FormVaultKey = "none"
+    clean_label: str = Field(default="", max_length=120)
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+
+
+class FormClassifyResponse(BaseModel):
+    results: list[FormFieldClassification]
+    powered_by: str = "FastAPI + Gemini Flash"

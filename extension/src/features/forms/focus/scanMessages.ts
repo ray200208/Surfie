@@ -28,6 +28,8 @@ export interface ScannedField {
   groupHint: string;
   autocomplete: string;
   options: ScannedOption[];
+  nearbyText?: string;
+  customWidget?: boolean;
 }
 
 export interface ExcludedScannedField {
@@ -52,5 +54,6 @@ export interface FocusScanPageResponse {
   excluded: ExcludedScannedField[];
   stats: FocusScanStats;
   pageTitle: string;
+  pageUrl?: string;
   reason?: string;
 }

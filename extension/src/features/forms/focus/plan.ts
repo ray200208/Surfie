@@ -5,6 +5,7 @@ import {
   CARD_GROUP_MIN_FIELDS,
   SHORT_FORM_MAX_FIELDS,
 } from './constants';
+import { matchOptionByValueOrLabel } from './optionMatch';
 import type {
   FocusField,
   FocusForm,
@@ -34,16 +35,21 @@ function isUnanswered(field: FocusField): boolean {
 }
 
 function findOption(field: FocusField, value: string) {
-  const normalizedValue = value.trim().toLowerCase();
-  return field.options?.find(
-    (option) =>
-      option.value.trim().toLowerCase() === normalizedValue ||
-      option.label.trim().toLowerCase() === normalizedValue
-  );
+  return matchOptionByValueOrLabel(field.options, value);
 }
 
 export function chooseMode(form: FocusForm): FocusMode {
   return form.fields.length <= SHORT_FORM_MAX_FIELDS ? 'spotlight-only' : 'cards';
+}
+
+function resolveNamePartValue(fullName: string, part?: FocusField['namePart']): string {
+  const words = fullName.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return '';
+  if (!part || part === 'full') return words.join(' ');
+  if (part === 'first') return words[0];
+  if (part === 'last') return words.length >= 2 ? words[words.length - 1] : '';
+  if (part === 'middle') return words.length >= 3 ? words.slice(1, -1).join(' ') : '';
+  return words.join(' ');
 }
 
 export function autoFillFromVault(form: FocusForm, persona: PersonaProfile): FocusForm {
@@ -52,8 +58,11 @@ export function autoFillFromVault(form: FocusForm, persona: PersonaProfile): Foc
     if (!field.vaultKey || !(field.confidence >= AUTO_FILL_MIN_CONFIDENCE)) return field;
     if (field.consent) return field;
 
-    const value = persona[field.vaultKey];
-    if (typeof value !== 'string' || isEmpty(value)) return field;
+    const rawValue = persona[field.vaultKey];
+    if (typeof rawValue !== 'string' || isEmpty(rawValue)) return field;
+    const value =
+      field.vaultKey === 'fullName' ? resolveNamePartValue(rawValue, field.namePart) : rawValue;
+    if (isEmpty(value)) return field;
 
     let fillValue = value;
     if (field.inputType === 'select' && field.options?.length) {
