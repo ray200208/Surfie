@@ -1,8 +1,10 @@
 import type {
   ClarifyingQuestion,
   CompareCategory,
+  ProductListing,
   RawTabExtraction,
   SiteCandidate,
+  SkippedSite,
 } from './compareTypes';
 import { extractFromTab } from './tabExtractor';
 
@@ -367,25 +369,292 @@ function waitForTabComplete(tabId: number, timeoutMs = 9000): Promise<void> {
   });
 }
 
+function parseBudgetAmount(numStr: string, unit?: string): number | null {
+  const val = Number(numStr.replace(/,/g, ''));
+  if (!Number.isFinite(val) || val <= 0) return null;
+  const u = (unit || '').trim().toLowerCase();
+  if (u === 'k') return val * 1000;
+  if (u.startsWith('lac') || u.startsWith('lakh')) return val * 100000;
+  return val;
+}
+
+export function extractBudgetRange(
+  prompt: string,
+  answers?: Record<string, string>
+): { minBudget: number | null; maxBudget: number | null } {
+  const sources = [prompt || '', answers?.budget || '', ...Object.values(answers || {})];
+  const rangeRe =
+    /(?:₹|rs\.?|inr|\$)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k|lakh|lac|lakhs|lacs)?\s*(?:-|–|—|to)\s*(?:₹|rs\.?|inr|\$)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k|lakh|lac|lakhs|lacs)?/i;
+  const upperRe =
+    /(?:under|below|max|upto|up to|within|<=|budget[^\d]{0,12})\s*(?:₹|rs\.?|inr|\$)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k|lakh|lac|lakhs|lacs)?/i;
+  const lowerRe =
+    /(?:above|over|min|minimum|>=)\s*(?:₹|rs\.?|inr|\$)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k|lakh|lac|lakhs|lacs)?/i;
+
+  for (const src of sources) {
+    if (!src) continue;
+    const rm = src.match(rangeRe);
+    if (rm) {
+      let leftUnit = rm[2];
+      const rightUnit = rm[4];
+      if (!leftUnit && rightUnit && Number(rm[1].replace(/,/g, '')) < 1000) {
+        leftUnit = rightUnit;
+      }
+      const low = parseBudgetAmount(rm[1], leftUnit);
+      const high = parseBudgetAmount(rm[3], rightUnit);
+      if (low && high && low <= high) {
+        return { minBudget: low, maxBudget: high };
+      }
+    }
+    const um = src.match(upperRe);
+    if (um) {
+      const high = parseBudgetAmount(um[1], um[2]);
+      if (high) return { minBudget: null, maxBudget: high };
+    }
+    const lm = src.match(lowerRe);
+    if (lm) {
+      const low = parseBudgetAmount(lm[1], lm[2]);
+      if (low) return { minBudget: low, maxBudget: null };
+    }
+  }
+
+  if (answers?.budget) {
+    const plain = answers.budget.match(
+      /(?:₹|rs\.?|inr|\$)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k|lakh|lac|lakhs|lacs)?/i
+    );
+    if (plain) {
+      const val = parseBudgetAmount(plain[1], plain[2]);
+      if (val && val >= 100) return { minBudget: null, maxBudget: val };
+    }
+  }
+  return { minBudget: null, maxBudget: null };
+}
+
+export function extractMaxBudget(prompt: string, answers?: Record<string, string>): number | null {
+  return extractBudgetRange(prompt, answers).maxBudget;
+}
+
+function pickBestListing(
+  listings: ProductListing[] | undefined,
+  searchQuery?: string,
+  maxBudget?: number | null
+): ProductListing | null {
+  if (!listings || listings.length === 0) return null;
+  const stop = new Set(['under', 'below', 'above', 'with', 'from', 'best', 'compare', 'price', 'india']);
+  const tokens = (searchQuery || '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 3 && !stop.has(t));
+
+  let best: ProductListing | null = null;
+  let bestScore = -Infinity;
+  for (let i = 0; i < listings.length; i++) {
+    const item = listings[i];
+    if (!item.url || !/^https?:\/\//i.test(item.url) || item.url.includes('/sspa/click')) continue;
+    if (/\b(sponsored|promoted)\b/i.test(item.title)) continue;
+    if (!Number.isFinite(item.price) || item.price <= 0) continue;
+    const titleLower = item.title.toLowerCase();
+    let score = Math.max(0, listings.length - i) * 0.1;
+    for (const tok of tokens) {
+      if (titleLower.includes(tok)) score += 3;
+    }
+    if (item.rating) score += 0.5;
+    if (maxBudget && maxBudget > 0) {
+      if (item.price <= maxBudget) {
+        score += 20;
+      } else if (item.price > maxBudget * 1.1) {
+        score -= 25;
+      } else {
+        score -= 10;
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = item;
+    }
+  }
+  return best;
+}
+
+function looksLikeSearchUrl(url: string): boolean {
+  return /\/s\?|\/search\b|\/searchresults|\/searchB|google\.com\/search/i.test(url);
+}
+
 export async function openAndScanSites(
   sites: SiteCandidate[],
   onProgress: (status: { siteId: string; step: string; done: boolean }) => void,
-  searchQuery?: string
-): Promise<{ extractions: RawTabExtraction[]; openedTabIds: number[] }> {
+  searchQuery?: string,
+  fallbackSites: SiteCandidate[] = [],
+  budgetArg?: { minBudget?: number | null; maxBudget?: number | null } | number | null
+): Promise<{ extractions: RawTabExtraction[]; openedTabIds: number[]; skipped: SkippedSite[] }> {
+  const minBudget =
+    typeof budgetArg === 'object' && budgetArg !== null ? (budgetArg.minBudget ?? null) : null;
+  const maxBudget =
+    typeof budgetArg === 'number'
+      ? budgetArg
+      : typeof budgetArg === 'object' && budgetArg !== null
+        ? (budgetArg.maxBudget ?? null)
+        : null;
   const openedTabIds: number[] = [];
   const extractions: RawTabExtraction[] = [];
+  const skipped: SkippedSite[] = [];
+  const usedIds = new Set(sites.map((s) => s.id));
+  const fallbackPool = fallbackSites.filter((s) => !usedIds.has(s.id));
+  let substitutions = 0;
 
-  for (const site of sites) {
-    const targetUrl = ensureSearchUrl(site.url, site.domain, searchQuery);
-    onProgress({ siteId: site.id, step: `Opening ${site.domain}...`, done: false });
+  const scanUrlForCandidate = async (
+    site: SiteCandidate,
+    candidateUrl: string,
+    candidateDomain: string
+  ): Promise<{ snap: RawTabExtraction | null; targetUrl: string; tabId: number | null }> => {
+    const matchQuery = site.kind === 'product' ? site.name : searchQuery;
+    const targetUrl =
+      site.kind === 'product' && candidateUrl.startsWith('http')
+        ? candidateUrl
+        : ensureSearchUrl(candidateUrl, candidateDomain, matchQuery);
+    onProgress({ siteId: site.id, step: `Opening ${candidateDomain}...`, done: false });
     const created = await chrome.tabs.create({ url: targetUrl, active: false });
     const tabId = created.id ?? null;
-    if (tabId !== null) {
-      openedTabIds.push(tabId);
-      onProgress({ siteId: site.id, step: `Waiting for ${site.domain} to load...`, done: false });
-      await waitForTabComplete(tabId);
-      onProgress({ siteId: site.id, step: `Extracting Layer A/C DOM from ${site.domain}...`, done: false });
-      const snap = await extractFromTab(tabId, site.name, targetUrl);
+    if (tabId === null) {
+      return { snap: null, targetUrl, tabId: null };
+    }
+    openedTabIds.push(tabId);
+    onProgress({ siteId: site.id, step: `Waiting for ${candidateDomain} to load...`, done: false });
+    await waitForTabComplete(tabId);
+    onProgress({ siteId: site.id, step: `Extracting ${candidateDomain}...`, done: false });
+    let snap = await extractFromTab(tabId, site.name, targetUrl);
+
+    if (snap.scanStatus !== 'blocked_popup' && snap.scanStatus !== 'error') {
+      const bestListing = pickBestListing(snap.listings, matchQuery, maxBudget);
+      if (bestListing?.url && looksLikeSearchUrl(snap.url || targetUrl)) {
+        onProgress({
+          siteId: site.id,
+          step: `Opening product page on ${candidateDomain}...`,
+          done: false,
+        });
+        await chrome.tabs.update(tabId, { url: bestListing.url });
+        await waitForTabComplete(tabId);
+        onProgress({
+          siteId: site.id,
+          step: `Extracting product specs & sources on ${candidateDomain}...`,
+          done: false,
+        });
+        snap = await extractFromTab(tabId, bestListing.title || site.name, bestListing.url);
+        if (snap.scanStatus === 'ok') {
+          snap.productUrl = snap.url || bestListing.url;
+        }
+      } else if (looksLikeSearchUrl(snap.url || targetUrl)) {
+        snap.scanStatus = 'search_only';
+        snap.scanNote = 'Search results only — open to pick a product';
+      } else {
+        snap.productUrl = snap.url || targetUrl;
+      }
+    }
+
+    return { snap, targetUrl, tabId };
+  };
+
+  const isPriceOutOfRange = (snap: RawTabExtraction | null): boolean => {
+    if (!snap || snap.numericPrices.length === 0) return false;
+    const p = snap.numericPrices[0];
+    if (maxBudget && maxBudget > 0 && p > maxBudget * 1.25) return true;
+    if (minBudget && minBudget > 0 && p < minBudget * 0.75) return true;
+    return false;
+  };
+
+  const budgetDistance = (snap: RawTabExtraction | null): number => {
+    if (!snap || snap.numericPrices.length === 0) return Number.POSITIVE_INFINITY;
+    const p = snap.numericPrices[0];
+    if (minBudget && p < minBudget) return minBudget - p;
+    if (maxBudget && p > maxBudget) return p - maxBudget;
+    return 0;
+  };
+
+  const scanSite = async (
+    site: SiteCandidate
+  ): Promise<{ snap: RawTabExtraction | null; targetUrl: string; tabId: number | null }> => {
+    let result = await scanUrlForCandidate(site, site.url, site.domain);
+    const needsFallback =
+      !result.snap ||
+      result.snap.scanStatus === 'blocked_popup' ||
+      result.snap.scanStatus === 'error' ||
+      isPriceOutOfRange(result.snap);
+
+    if (needsFallback && site.fallbackUrls?.length) {
+      const primaryOk =
+        result.snap &&
+        result.snap.scanStatus !== 'blocked_popup' &&
+        result.snap.scanStatus !== 'error';
+      for (const altUrl of site.fallbackUrls) {
+        let altDomain = site.domain;
+        try {
+          altDomain = new URL(altUrl).hostname.replace(/^www\./, '') || site.domain;
+        } catch {
+          // ignore
+        }
+        onProgress({
+          siteId: site.id,
+          step: primaryOk
+            ? `Price out of range on ${site.domain}; checking ${altDomain}...`
+            : `Trying alternate store (${altDomain}) for ${site.name.slice(0, 24)}...`,
+          done: false,
+        });
+        const altRes = await scanUrlForCandidate(site, altUrl, altDomain);
+        if (
+          altRes.snap &&
+          altRes.snap.scanStatus !== 'blocked_popup' &&
+          altRes.snap.scanStatus !== 'error'
+        ) {
+          if (!primaryOk || budgetDistance(altRes.snap) < budgetDistance(result.snap)) {
+            return altRes;
+          }
+        }
+        if (!primaryOk) {
+          result = altRes;
+        }
+      }
+    }
+    return result;
+  };
+
+  for (const site of sites) {
+    const { snap, targetUrl, tabId } = await scanSite(site);
+    if (!snap || snap.scanStatus === 'blocked_popup' || snap.scanStatus === 'error') {
+      const reason = snap?.scanNote || 'Blocked by popup or unable to load';
+      skipped.push({
+        domain: site.domain,
+        url: snap?.url || targetUrl,
+        tabId,
+        reason,
+      });
+
+      if (substitutions < 2 && fallbackPool.length > 0) {
+        const replacement = fallbackPool.shift()!;
+        usedIds.add(replacement.id);
+        substitutions += 1;
+        onProgress({
+          siteId: site.id,
+          step: `Replaced ${site.domain} (popup) with ${replacement.domain}`,
+          done: false,
+        });
+        const subResult = await scanSite(replacement);
+        if (
+          subResult.snap &&
+          subResult.snap.scanStatus !== 'blocked_popup' &&
+          subResult.snap.scanStatus !== 'error'
+        ) {
+          extractions.push(subResult.snap);
+        } else {
+          skipped.push({
+            domain: replacement.domain,
+            url: subResult.snap?.url || subResult.targetUrl,
+            tabId: subResult.tabId,
+            reason: subResult.snap?.scanNote || 'Blocked by popup or unable to load',
+          });
+        }
+        onProgress({ siteId: site.id, step: `Replaced ${site.domain} with ${replacement.domain}`, done: true });
+        continue;
+      }
+    } else {
       extractions.push(snap);
     }
     onProgress({ siteId: site.id, step: `Scanned ${site.domain}`, done: true });
@@ -405,7 +674,7 @@ export async function openAndScanSites(
     }
   }
 
-  return { extractions, openedTabIds };
+  return { extractions, openedTabIds, skipped };
 }
 
 export async function closeScannedTabs(tabIds: number[]): Promise<void> {

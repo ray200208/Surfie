@@ -9,7 +9,7 @@ PRIORITY_WEIGHTS: dict[str, tuple[float, float, float, float]] = {
     "balanced": (0.30, 0.30, 0.25, 0.15),
     "best_specs": (0.15, 0.45, 0.30, 0.10),
     "lowest_cost": (0.55, 0.15, 0.15, 0.15),
-    "fewest_traps": (0.20, 0.20, 0.15, 0.45),
+    "best_rated": (0.20, 0.20, 0.15, 0.45),
 }
 
 
@@ -164,6 +164,7 @@ def rank_options(
     priority: str = "balanced",
     max_budget: float | None = None,
     answers: dict[str, str] | None = None,
+    dynamic_weights: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Score normalized options deterministically across value, specs, fit, and trust."""
     if not options:
@@ -176,7 +177,18 @@ def rank_options(
             "savings_summary": "0",
         }
 
+    if priority == "fewest_traps":
+        priority = "best_rated"
     weights = PRIORITY_WEIGHTS.get(priority, PRIORITY_WEIGHTS["balanced"])
+    dynamic_reason = ""
+    if priority == "balanced" and dynamic_weights:
+        dv = max(0.05, float(dynamic_weights.get("value", 0.30)))
+        ds = max(0.05, float(dynamic_weights.get("specs", 0.30)))
+        df = max(0.05, float(dynamic_weights.get("fit", 0.25)))
+        dt = max(0.05, float(dynamic_weights.get("trust", 0.15)))
+        total_w = dv + ds + df + dt
+        weights = (dv / total_w, ds / total_w, df / total_w, dt / total_w)
+        dynamic_reason = str(dynamic_weights.get("reason") or "").strip()
     priced = [o for o in options if o.get("total_cost") is not None]
     min_cost = min((o["total_cost"] for o in priced), default=0)
     max_cost = max((o["total_cost"] for o in priced), default=min_cost)
@@ -219,7 +231,15 @@ def rank_options(
         traps = opt.get("dark_patterns") or []
         amber_count = sum(1 for dp in traps if (dp.get("severity") or "amber") != "crimson")
         crimson_count = sum(1 for dp in traps if dp.get("severity") == "crimson")
-        trust_score = _clamp(base_policy_score - amber_count * 18.0 - crimson_count * 30.0)
+        trap_penalty = amber_count * 8.0 + crimson_count * 14.0
+        review_match = re.search(r"\(([\d,]+)\s*reviews?\)", str(opt.get("rating") or ""), flags=re.IGNORECASE)
+        review_count = int(review_match.group(1).replace(",", "")) if review_match else 0
+        review_bonus = min(10.0, (review_count ** 0.25) * 2.0) if review_count > 0 else 0.0
+        if rating_score is not None:
+            trust_raw = rating_score * 0.85 + review_bonus + 8.0 - trap_penalty
+        else:
+            trust_raw = base_policy_score * 0.55 + 10.0 - trap_penalty
+        trust_score = _clamp(trust_raw)
 
         w_val, w_spec, w_fit, w_trust = weights
         overall = _clamp(
@@ -256,7 +276,9 @@ def rank_options(
     winner_scores = winner["scores"]
 
     rationale: list[str] = [
-        f"Top overall match ({winner_scores['overall']}/100) for {priority.replace('_', ' ')} criteria."
+        dynamic_reason
+        if dynamic_reason
+        else f"Top overall match for {priority.replace('_', ' ')} criteria."
     ]
 
     verdict_note = (winner.get("verdict_note") or "").strip()
@@ -295,7 +317,7 @@ def rank_options(
     else:
         rationale.append(f"Flagged {winner_traps} fee/policy item(s) — strip optional add-ons before checkout.")
 
-    savings_summary = f"Match {winner_scores['overall']}/100"
+    savings_summary = "Best overall match"
     if winner_cost is not None and runner_cost is not None and runner_cost > winner_cost:
         diff = runner_cost - winner_cost
         savings_summary = f"Saves {winner.get('currency', 'INR')} {diff:,} vs. {runner_up['name']}"
