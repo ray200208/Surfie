@@ -111,7 +111,7 @@ def resolve_gemini_config(repo_root: Path) -> tuple[str, str]:
     if api_key in {"", "your_gemini_api_key_here"}:
         api_key = ""
     if not model:
-        model = "gemini-2.5-flash"
+        model = "gemini-3.8-flash"
     return api_key, model
 
 
@@ -323,7 +323,7 @@ def _build_natural_description(prefix: str, files: list[str]) -> str:
 
 
 def build_split_groups(
-    files: list[str], diff: str, api_key: str = "", model: str = "gemini-2.5-flash"
+    files: list[str], diff: str, api_key: str = "", model: str = "gemini-3.8-flash"
 ) -> list[dict[str, Any]]:
     """Group staged files by wHACKiest category for [S] Auto-Split."""
     grouped: dict[str, list[str]] = {}

@@ -82,7 +82,7 @@ def resolve_gemini_config(repo_root: Path) -> tuple[str, str]:
             model = vals["GEMINI_FAST_MODEL"]
     if api_key in {"", "your_gemini_api_key_here"}:
         api_key = ""
-    return api_key, (model or "gemini-2.5-flash")
+    return api_key, (model or "gemini-3.8-flash")
 
 
 def collect_repo_tree(repo_root: Path, max_files: int = 120) -> list[str]:
