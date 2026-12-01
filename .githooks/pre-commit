@@ -1,0 +1,22 @@
+#!/bin/sh
+# wHACKiest 2026 Brownie Challenge 1 — Pre-Commit Secret & Junk Guard
+
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+CLASSIFIER="$REPO_ROOT/scripts/brownie/classify_commit.py"
+
+if [ ! -f "$CLASSIFIER" ]; then
+  exit 0
+fi
+
+if command -v py >/dev/null 2>&1 && py -3 -c "import sys" >/dev/null 2>&1; then
+  py -3 "$CLASSIFIER" --check-secrets
+  exit $?
+elif command -v python3 >/dev/null 2>&1 && python3 -c "import sys" >/dev/null 2>&1; then
+  python3 "$CLASSIFIER" --check-secrets
+  exit $?
+elif command -v python >/dev/null 2>&1 && python -c "import sys" >/dev/null 2>&1; then
+  python "$CLASSIFIER" --check-secrets
+  exit $?
+fi
+
+exit 0

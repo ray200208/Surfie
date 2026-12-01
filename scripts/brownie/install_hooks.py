@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""1-command installer to activate .githooks on any repository."""
+"""1-command installer to activate .githooks and Zero-Vim smart-editor on any repository."""
 
 from __future__ import annotations
 
-import os
 import stat
 import subprocess
 import sys
@@ -17,24 +16,34 @@ def main() -> int:
             text=True,
         ).strip()
     )
-    hook_file = repo_root / ".githooks" / "prepare-commit-msg"
-    if not hook_file.is_file():
-        print(f"Error: {hook_file} not found.", file=sys.stderr)
-        return 1
+
+    hooks_dir = repo_root / ".githooks"
+    required = [
+        hooks_dir / "prepare-commit-msg",
+        hooks_dir / "pre-commit",
+        hooks_dir / "smart-editor.sh",
+    ]
+    for path in required:
+        if not path.is_file():
+            print(f"Error: {path} not found.", file=sys.stderr)
+            return 1
+        try:
+            mode = path.stat().st_mode
+            path.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        except OSError:
+            pass
 
     subprocess.check_call(["git", "config", "core.hooksPath", ".githooks"], cwd=repo_root)
+    subprocess.check_call(
+        ["git", "config", "core.editor", "sh .githooks/smart-editor.sh"],
+        cwd=repo_root,
+    )
 
-    # Ensure POSIX executable bit is set for Git Bash / Linux / macOS
-    try:
-        mode = hook_file.stat().st_mode
-        hook_file.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    except OSError:
-        pass
-
-    print("Installed wHACKiest Intelligent Commit Hook!")
+    print("Installed wHACKiest Intelligent Commit Hooks + Zero-Vim Smart Editor!")
     print("  core.hooksPath -> .githooks")
-    print("  Active hook    -> .githooks/prepare-commit-msg")
-    print("\nTry it: stage any file (`git add ...`) and run `git commit` (or dry-run with `python scripts/brownie/classify_commit.py --dry-run`).")
+    print("  core.editor    -> sh .githooks/smart-editor.sh")
+    print("  Active hooks   -> pre-commit (secret/junk guard) + prepare-commit-msg (classifier)")
+    print("\nTry it: stage files (`git add ...`) and run `git commit` (no Vim will open!).")
     return 0
 
 

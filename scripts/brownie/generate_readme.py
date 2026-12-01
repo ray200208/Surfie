@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
 wHACKiest 2026 Brownie Challenge 1 — Personalized README Generator
-Scans the repository structure, manifests/dependencies, entrypoints, docs, and existing
-README.md, detects the project domain/category, and generates a tailored README.md
-using Gemini (with a deterministic repository-aware fallback when offline/unconfigured).
+Auto-detects project category & stack, builds a live commit-driven changelog grouped by
+wHACKiest prefixes, generates tailored non-generic sections via Gemini (or deterministic
+fallback), and preserves <!-- MANUAL:START --> ... <!-- MANUAL:END --> blocks.
 """
 
 from __future__ import annotations
@@ -33,6 +33,17 @@ IGNORE_DIRS = {
 
 MANUAL_START = "<!-- MANUAL:START -->"
 MANUAL_END = "<!-- MANUAL:END -->"
+
+PREFIX_TITLES: list[tuple[str, str]] = [
+    ("whack", "New Features (`whack`)"),
+    ("brainwave", "AI & ML (`brainwave`)"),
+    ("polish", "UI & UX Polish (`polish`)"),
+    ("unbreak", "Bug Fixes (`unbreak`)"),
+    ("blueprint", "Architecture & Tooling (`blueprint`)"),
+    ("checkpoint", "Testing & Validation (`checkpoint`)"),
+    ("tune", "Performance (`tune`)"),
+    ("experiment", "Experiments (`experiment`)"),
+]
 
 
 def _load_dotenv_file(path: Path) -> dict[str, str]:
@@ -82,8 +93,7 @@ def collect_repo_tree(repo_root: Path, max_files: int = 120) -> list[str]:
         for fname in sorted(files):
             if fname.endswith((".pyc", ".png", ".jpg", ".jpeg", ".ico", ".lock")) or fname == "package-lock.json":
                 continue
-            rel_path = (rel_root / fname).as_posix()
-            paths.append(rel_path)
+            paths.append((rel_root / fname).as_posix())
             if len(paths) >= max_files:
                 return paths
     return paths
@@ -98,6 +108,55 @@ def read_safe(path: Path, max_chars: int = 3500) -> str:
         return ""
 
 
+def collect_commit_changelog(repo_root: Path, limit: int = 25) -> dict[str, list[str]]:
+    """Group recent git commits by wHACKiest prefixes for the live Recent Progress section."""
+    grouped: dict[str, list[str]] = {p: [] for p, _ in PREFIX_TITLES}
+    try:
+        raw = subprocess.check_output(
+            ["git", "log", f"-n{limit}", "--pretty=format:%h|%s"],
+            cwd=repo_root,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except Exception:
+        return grouped
+
+    prefix_re = re.compile(r"^([a-z]+)(?:\([^)]+\))?:\s+(.+)$", re.IGNORECASE)
+    for line in raw.splitlines():
+        if "|" not in line:
+            continue
+        sha, subject = line.split("|", 1)
+        if "[skip ci]" in subject.lower():
+            continue
+        m = prefix_re.match(subject.strip())
+        if m:
+            pref = m.group(1).lower()
+            desc = m.group(2).strip()
+            if pref in grouped and len(grouped[pref]) < 4:
+                grouped[pref].append(f"`{sha}` {desc}")
+    return grouped
+
+
+def format_changelog_markdown(changelog: dict[str, list[str]]) -> str:
+    lines: list[str] = ["## Recent Progress (Live Commit Changelog)", ""]
+    any_entries = False
+    for prefix, title in PREFIX_TITLES:
+        items = changelog.get(prefix) or []
+        if not items:
+            continue
+        any_entries = True
+        lines.append(f"### {title}")
+        for entry in items:
+            lines.append(f"- {entry}")
+        lines.append("")
+    if not any_entries:
+        lines.append("- Initial repository setup and core architecture milestones committed on `main`.")
+        lines.append("")
+    return "\n".join(lines).strip()
+
+
 def detect_project_signals(repo_root: Path, tree: list[str]) -> dict[str, Any]:
     root_pkg = read_safe(repo_root / "package.json", 2000)
     ext_pkg = read_safe(repo_root / "extension" / "package.json", 2000)
@@ -109,26 +168,17 @@ def detect_project_signals(repo_root: Path, tree: list[str]) -> dict[str, Any]:
 
     categories: list[str] = []
     if ext_manifest:
-        categories.append("Chrome Extension (Manifest V3)")
+        categories.append("Chrome MV3 Extension")
     if "fastapi" in backend_reqs.lower() or "google-genai" in backend_reqs.lower():
-        categories.append("AI / LLM Agent Backend")
+        categories.append("FastAPI AI Backend")
     if "@xyflow/react" in root_pkg or "@xyflow/react" in ext_pkg:
-        categories.append("Interactive Visual Web App")
+        categories.append("Visual Comparison Whiteboard")
     if any(p.startswith(".githooks/") or p.startswith("scripts/brownie/") for p in tree):
         categories.append("Developer Workflow Automation")
     if not categories:
-        categories.append("Software Application")
+        categories.append("Web Application")
 
-    recent_commits = ""
-    try:
-        recent_commits = subprocess.check_output(
-            ["git", "log", "-n", "8", "--oneline"],
-            cwd=repo_root,
-            stderr=subprocess.DEVNULL,
-            text=True,
-        ).strip()
-    except Exception:
-        pass
+    changelog = collect_commit_changelog(repo_root)
 
     return {
         "categories": categories,
@@ -140,7 +190,7 @@ def detect_project_signals(repo_root: Path, tree: list[str]) -> dict[str, Any]:
         "backend_main_excerpt": backend_main,
         "tech_guide_excerpt": tech_guide,
         "existing_readme": existing_readme,
-        "recent_commits": recent_commits,
+        "commit_changelog_md": format_changelog_markdown(changelog),
     }
 
 
@@ -155,18 +205,19 @@ def extract_manual_block(readme_text: str) -> str:
 
 def generate_with_gemini(signals: dict[str, Any], api_key: str, model: str) -> str | None:
     prompt = (
-        "You are a senior developer-advocate technical writer generating a personalized, "
-        "high-signal GitHub README.md tailored specifically to this repository.\n\n"
-        f"Detected Project Categories: {', '.join(signals['categories'])}\n\n"
-        "Requirements:\n"
-        "1. Do NOT output a generic boilerplate README. Choose sections that specifically fit this project's "
-        "real architecture (e.g., Chrome Extension MV3 Architecture & Permissions, 4-Layer Cheapest-First Engine, "
-        "Zero-Trust Security & Privacy Controls, FastAPI + Gemini/ElevenLabs Endpoints, Local & Extension Setup, "
-        "and Interactive Demo).\n"
-        "2. Preserve accurate existing details from existing_readme (such as the app name 'Surfie', team name "
-        "'Team PandaPilot', SSN College of Engineering, Team ID 'e17b46ca', wHACKiest 2026 Track 2, and any live URLs).\n"
-        "3. Use crisp GitHub-flavored Markdown with clean tables and code blocks. Keep it under 180 lines.\n"
-        "4. Return ONLY raw Markdown (no surrounding ```markdown fences).\n\n"
+        "You are a senior developer advocate generating a personalized, non-generic GitHub README.md "
+        "tailored specifically to this repository.\n\n"
+        f"Detected Stack & Category: {', '.join(signals['categories'])}\n\n"
+        "Required tailored sections:\n"
+        "1. **What It Solves** (specific user pain points, zero fluff)\n"
+        "2. **Architecture** (Chrome MV3 Side Panel + Shadow DOM + 4-Layer Cheapest-First Engine + FastAPI firewall)\n"
+        "3. **Tech Stack** (concise table grounded in real dependencies)\n"
+        "4. **Security & Privacy** (Reader/Actor isolation, Zero-Leak PII vault, Pre-Submit JIT Safety Gate, secret pre-commit guard)\n"
+        "5. **Tailored Local Setup** (Web demo, Chrome Load Unpacked, optional FastAPI backend, Brownie hooks)\n"
+        "6. **Recent Progress (Live Commit Changelog)** — include the exact commit_changelog_md provided below.\n\n"
+        "Rules:\n"
+        "- Preserve accurate existing details: App Name = 'Surfie', Team = 'Team PandaPilot' (SSN College of Engineering, Team ID `e17b46ca`), wHACKiest 2026 Track 2, and any live Vercel URL.\n"
+        "- Return ONLY raw GitHub-flavored Markdown (no ```markdown wrapper).\n\n"
         f"REPO SIGNALS:\n{json.dumps(signals, indent=2)[:22000]}\n"
     )
 
@@ -201,124 +252,80 @@ def generate_with_gemini(signals: dict[str, Any], api_key: str, model: str) -> s
 
 
 def generate_fallback_readme(signals: dict[str, Any]) -> str:
-    """Deterministic tailored README generator when GEMINI_API_KEY is not set."""
-    cats = ", ".join(signals["categories"])
-    has_extension = bool(signals["extension_manifest_json"])
-    has_backend = bool(signals["backend_requirements"])
+    cats = " • ".join(signals["categories"])
+    url_match = re.search(r"https://[^\s)]+vercel\.app", signals["existing_readme"])
+    live_url_line = f"- **Live Interactive Web Demo:** {url_match.group(0)}\n" if url_match else ""
     has_tts = "/api/tts" in signals["backend_main_excerpt"]
 
-    # Preserve any live Vercel URL from existing README
-    url_match = re.search(r"https://[^\s)]+vercel\.app", signals["existing_readme"])
-    live_url_line = f"- **Live Interactive Demo:** {url_match.group(0)}\n" if url_match else ""
-
-    lines = [
-        "# Surfie — Zero-Trust Chrome Extension & Visual Web Co-Pilot",
+    sections = [
+        "# Surfie — Zero-Trust Chrome MV3 Co-Pilot",
         "",
         "> Built by **Team PandaPilot** (SSN College of Engineering • Team ID: `e17b46ca`) for **wHACKiest 2026 — Track 2: Beyond the Browser**.",
         "",
-        f"**Detected Project Profile:** {cats}",
+        f"**Detected Profile:** {cats}",
         "",
     ]
     if live_url_line:
-        lines.append(live_url_line.strip())
-        lines.append("")
+        sections.append(live_url_line.strip())
+        sections.append("")
 
-    lines.extend(
+    sections.extend(
         [
-            "## Why Surfie?",
+            "## What It Solves",
             "",
-            "Surfie runs directly inside Google Chrome (Manifest V3 Side Panel + Shadow DOM) instead of forcing users into a standalone AI browser. It unifies four daily web workflows inside a **4-Layer Cheapest-First Engine** (`Layer A: Structured` → `Layer B: Cached Replay` → `Layer C: Viewport DOM` → `Layer D: Vision Fallback`) with **Zero-Trust Reader/Actor isolation**.",
+            "Everyday web tasks—comparing confusing pricing tabs, filling repetitive college/scholarship portals, and repeating weekly LMS uploads—either drown users in clutter or force them to trust cloud AI browsers with their logged-in sessions and personal data. **Surfie** runs directly inside Chrome's Side Panel so users keep their browser, logins, and privacy.",
             "",
-            "## Core Capabilities",
+            "## Architecture",
             "",
-            "| Mode | Capability | Privacy & Cost Guarantee |",
-            "| :--- | :--- | :--- |",
-            "| **Mode 1 — Spotlight & Discovery** | Shadow DOM Guided Spotlight + Paywall Alert | Layer A structured scan (`0 Tokens`) + Read-Aloud |",
-            "| **Mode 2 — Compare Whiteboard** | `@xyflow/react` Mind Map across live tabs + deterministic true-cost & dark-pattern checks | Untrusted Reader prompt-injection quarantine + zero-LLM arithmetic |",
-            "| **Mode 3 — Forms & Focus Mode** | Local College/Personal Persona Vault, Focus Mode cards, EN/HI/TA Web Speech voice fill | `0 Bytes PII` sent to cloud; passwords/OTPs hard-locked |",
-            "| **Mode 4 — Cached Replay** | Cross-tab workflow recording, local replay, scheduling & Pre-Submit Safety Gate | `₹0 Tokens` replay + Just-in-Time button-mutation abort |",
+            "Surfie combines a **Chrome Extension (Manifest V3)** with a stateless **FastAPI + Pydantic firewall** and a **4-Layer Cheapest-First Engine**:",
             "",
-            "## Repository Architecture",
+            "1. **Layer A — Structured (0 Tokens):** JSON-LD, DOM metadata, deterministic true-cost math (`backend/true_cost.py`), and dark-pattern/prompt-injection scanning.",
+            "2. **Layer B — Cached Replay (0 Tokens):** Local cross-tab workflow recipes (`extension/src/features/replay/`) replayed without LLM calls.",
+            "3. **Layer C — Viewport DOM:** Compact visible interactive DOM extraction for Focus Mode form guidance and Gemini Flash comparison synthesis.",
+            "4. **Layer D — Vision Fallback:** Reserved strictly for canvas/unlabeled controls.",
             "",
-            "```text",
-            ".",
-            "├── src/                  # Round 1 interactive zero-backend web demo (Vercel)",
-        ]
-    )
-    if has_extension:
-        lines.append("├── extension/            # Chrome Extension (Manifest V3: Side Panel, Service Worker, Content IIFE)")
-    if has_backend:
-        lines.append("├── backend/              # Stateless FastAPI + Pydantic firewall (Gemini Flash + ElevenLabs TTS)")
-    lines.extend(
-        [
-            "├── .githooks/            # Reusable wHACKiest intelligent commit classifier hook",
-            "└── scripts/brownie/      # Commit classifier & personalized README generator",
-            "```",
+            "## Tech Stack",
             "",
-        ]
-    )
-
-    if has_backend:
-        lines.extend(
-            [
-                "## Backend API Endpoints (`backend/`)",
-                "",
-                "- `GET /health` — Service health, Gemini & ElevenLabs configuration status",
-                "- `POST /api/compare/clarify` — Prompt-specific clarifying questions & allowlisted site suggestions",
-                "- `POST /api/compare/analyze` — Untrusted-reader extraction + deterministic `true_cost.py` ranking",
-            ]
-        )
-        if has_tts:
-            lines.append("- `POST /api/tts` — Multilingual ElevenLabs Read-Aloud (`en`, `hi`, `ta`) with automatic browser fallback")
-        lines.append("")
-
-    lines.extend(
-        [
-            "## Quick Start",
+            "| Layer | Technologies |",
+            "| :--- | :--- |",
+            "| **Chrome Extension (MV3)** | React 19, TypeScript, Vite 6 (multi-entry + IIFE content script), Tailwind CSS v4, Shadow DOM |",
+            "| **Visual Whiteboard** | `@xyflow/react`, `lucide-react`, deterministic true-cost engine |",
+            "| **Voice & Read-Aloud** | Web Speech API (`en-IN`, `hi-IN`, `ta-IN`) + ElevenLabs Multilingual v2 (`/api/tts` with browser fallback) |",
+            "| **Stateless AI Backend** | Python, FastAPI, Pydantic v2, Google Gemini (`google-genai`), `httpx` |",
+            "| **Developer Automation** | Zero-Vim `.githooks/` commit classifier + secret guard + GitHub Actions README sync |",
             "",
-            "### 1. Round 1 Interactive Web Demo",
+            "## Security & Privacy",
+            "",
+            "- **Reader / Actor Isolation:** Untrusted page text is stripped of hidden prompt injections (`display:none` quarantine) before reaching trusted UI or ranking logic.",
+            "- **Zero-Leak Local Persona Vault:** College and Personal personas live strictly in `chrome.storage.local`; passwords, OTPs, and card fields are hard-locked for human hand-off.",
+            "- **Just-in-Time Pre-Submit Safety Gate:** High-stakes clicks pause for confirmation and re-verify the live button label milliseconds before clicking, aborting immediately if the page mutated.",
+            "- **Pre-Commit Secret Guard:** `.githooks/pre-commit` blocks accidental `.env` or API key commits locally.",
+            "",
+            "## Tailored Local Setup",
+            "",
+            "### 1. Load the Chrome Extension (`extension/`)",
             "```bash",
-            "npm install && npm run dev",
+            "cd extension && npm install && npm run build",
             "```",
+            "Open `chrome://extensions` → enable **Developer mode** → **Load unpacked** → select `extension/dist`.",
             "",
-        ]
-    )
-
-    if has_extension:
-        lines.extend(
-            [
-                "### 2. Chrome Extension (Manifest V3)",
-                "```bash",
-                "cd extension && npm install && npm run build",
-                "```",
-                "Load `extension/dist` via `chrome://extensions` → **Developer mode** → **Load unpacked**.",
-                "",
-            ]
-        )
-
-    if has_backend:
-        lines.extend(
-            [
-                "### 3. FastAPI Backend (Optional — Offline Fallbacks Built In)",
-                "```bash",
-                "cd backend && pip install -r requirements.txt",
-                "uvicorn main:app --reload --port 8000",
-                "```",
-                "",
-            ]
-        )
-
-    lines.extend(
-        [
-            "### 4. Developer Automation (Brownie Challenge 1)",
+            "### 2. Run the Stateless FastAPI Backend (`backend/`, optional)",
+            "```bash",
+            "cd backend && pip install -r requirements.txt",
+            "uvicorn main:app --reload --port 8000",
+            "```",
+            f"Exposes `/health`, `/api/compare/clarify`, `/api/compare/analyze`{', and `/api/tts`' if has_tts else ''}. Offline deterministic fallbacks stay active automatically.",
+            "",
+            "### 3. Activate Zero-Vim Intelligent Commit Hooks",
             "```bash",
             "python scripts/brownie/install_hooks.py",
             "```",
             "",
+            signals["commit_changelog_md"],
+            "",
         ]
     )
-
-    return "\n".join(lines)
+    return "\n".join(sections)
 
 
 def main() -> int:
