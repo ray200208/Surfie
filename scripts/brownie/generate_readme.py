@@ -43,7 +43,18 @@ PREFIX_TITLES: list[tuple[str, str]] = [
     ("checkpoint", "Testing & Validation (`checkpoint`)"),
     ("tune", "Performance (`tune`)"),
     ("experiment", "Experiments (`experiment`)"),
+    ("scribble", "Documentation (`scribble`)"),
 ]
+
+CONVENTIONAL_PREFIX_MAP: dict[str, str] = {
+    "feat": "whack",
+    "fix": "unbreak",
+    "docs": "scribble",
+    "refactor": "blueprint",
+    "test": "checkpoint",
+    "perf": "tune",
+    "style": "polish",
+}
 
 
 def _load_dotenv_file(path: Path) -> dict[str, str]:
@@ -109,11 +120,11 @@ def read_safe(path: Path, max_chars: int = 3500) -> str:
 
 
 def collect_commit_changelog(repo_root: Path, limit: int = 25) -> dict[str, list[str]]:
-    """Group recent git commits by wHACKiest prefixes for the live Recent Progress section."""
+    """Group the last `limit` non-merge, non-[skip ci] commits by wHACKiest prefixes."""
     grouped: dict[str, list[str]] = {p: [] for p, _ in PREFIX_TITLES}
     try:
         raw = subprocess.check_output(
-            ["git", "log", f"-n{limit}", "--pretty=format:%h|%s"],
+            ["git", "log", "--no-merges", f"-n{max(limit * 2, 60)}", "--pretty=format:%h|%s"],
             cwd=repo_root,
             stderr=subprocess.DEVNULL,
             text=True,
@@ -124,18 +135,24 @@ def collect_commit_changelog(repo_root: Path, limit: int = 25) -> dict[str, list
         return grouped
 
     prefix_re = re.compile(r"^([a-z]+)(?:\([^)]+\))?:\s+(.+)$", re.IGNORECASE)
+    inspected = 0
     for line in raw.splitlines():
         if "|" not in line:
             continue
         sha, subject = line.split("|", 1)
-        if "[skip ci]" in subject.lower():
+        subj = subject.strip()
+        if "[skip ci]" in subj.lower() or subj.lower().startswith("merge "):
             continue
-        m = prefix_re.match(subject.strip())
+        inspected += 1
+        m = prefix_re.match(subj)
         if m:
-            pref = m.group(1).lower()
+            raw_pref = m.group(1).lower()
+            mapped_pref = CONVENTIONAL_PREFIX_MAP.get(raw_pref, raw_pref)
             desc = m.group(2).strip()
-            if pref in grouped and len(grouped[pref]) < 4:
-                grouped[pref].append(f"`{sha}` {desc}")
+            if mapped_pref in grouped and len(grouped[mapped_pref]) < 5:
+                grouped[mapped_pref].append(f"`{sha}` {desc}")
+        if inspected >= limit:
+            break
     return grouped
 
 
