@@ -73,6 +73,9 @@ interface ReplayPanelProps {
 
 const RECORDED_ID = '__recorded__';
 const QUICK_ID = '__quick__';
+const VISIBLE_QUICK_APPS = MESSAGING_APPS.filter((a) =>
+  ['gmail', 'linkedin', 'instagram', 'gchat'].includes(a.id)
+);
 
 export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onReplayingChange }) => {
   const [workflows, setWorkflows] = useState<WorkflowRecipe[]>([]);
@@ -742,7 +745,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
                 onChange={(e) => setQuickApp(e.target.value as MessagingAppId)}
                 className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D]"
               >
-                {MESSAGING_APPS.map((a) => (
+                {VISIBLE_QUICK_APPS.map((a) => (
                   <option key={a.id} value={a.id}>{a.label}</option>
                 ))}
               </select>
@@ -933,7 +936,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({ onLayerChange, onRepla
                   onChange={(e) => setSchedQuickApp(e.target.value as MessagingAppId)}
                   className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D]"
                 >
-                  {MESSAGING_APPS.map((a) => (
+                  {VISIBLE_QUICK_APPS.map((a) => (
                     <option key={a.id} value={a.id}>{a.label}</option>
                   ))}
                 </select>
