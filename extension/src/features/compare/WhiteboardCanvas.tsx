@@ -14,6 +14,8 @@ import {
 } from '@xyflow/react';
 import {
   AlertTriangle,
+  ArrowUpRight,
+  Award,
   CheckCircle2,
   ExternalLink,
   MapPin,
@@ -23,16 +25,38 @@ import {
   ToggleRight,
   X,
 } from 'lucide-react';
-import type { CompareSessionState, WhiteboardOption } from './compareTypes';
-import { formatMoney } from './trueCostEngine';
+import type {
+  CompareSessionState,
+  FieldSource,
+  ScoreTier,
+  SourcedField,
+  WhiteboardOption,
+} from './compareTypes';
+import { formatMoney, tierLabel, toTier } from './trueCostEngine';
+
+const TIER_PILL_STYLE: Record<ScoreTier, string> = {
+  high: 'bg-[#ECFDF5] text-[#059669] border-[#A7F3D0]',
+  med: 'bg-[#FFFBEB] text-[#D97706] border-[#FDE68A]',
+  low: 'bg-[#FEF2F2] text-[#DC2626] border-[#FECACA]',
+};
 
 interface GoalNodeData extends Record<string, unknown> {
   goal: string;
   category: string;
   answers: Record<string, string>;
+  winnerOption?: WhiteboardOption;
   winnerName: string;
   winnerCost: string;
+  savingsSummary: string;
+  rationale: string[];
   poweredBy: string;
+  onJumpToAnchor: (
+    option: WhiteboardOption,
+    selector: string,
+    message: string,
+    variant: 'spotlight' | 'warning' | 'success',
+    snippet?: string
+  ) => void;
 }
 
 interface OptionNodeData extends Record<string, unknown> {
@@ -43,7 +67,8 @@ interface OptionNodeData extends Record<string, unknown> {
     option: WhiteboardOption,
     selector: string,
     message: string,
-    variant: 'spotlight' | 'warning' | 'success'
+    variant: 'spotlight' | 'warning' | 'success',
+    snippet?: string
   ) => void;
   onInspectOption: (option: WhiteboardOption) => void;
 }
@@ -51,17 +76,17 @@ interface OptionNodeData extends Record<string, unknown> {
 const GoalNode: React.FC<NodeProps<Node<GoalNodeData>>> = ({ data }) => {
   const answerChips = Object.values(data.answers).filter(Boolean).slice(0, 3);
   return (
-    <div className="w-[315px] rounded-2xl border-2 border-[#331E6D] bg-gradient-to-br from-[#331E6D] to-[#1E1B4B] p-4 text-white shadow-lg">
+    <div className="w-[430px] rounded-2xl border-2 border-[#331E6D] bg-gradient-to-br from-[#331E6D] to-[#1E1B4B] p-4 text-white shadow-lg">
       <div className="flex items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#FDE68A]">
           <Sparkles className="h-3 w-3" /> {data.category} Comparison
         </span>
-        <span className="rounded-full bg-[#059669] px-2 py-0.5 text-[9px] font-bold text-white truncate max-w-[130px]">
+        <span className="rounded-full bg-[#059669] px-2 py-0.5 text-[9px] font-bold text-white truncate max-w-[160px]">
           {data.poweredBy}
         </span>
       </div>
 
-      <div className="mt-2 text-sm font-extrabold leading-snug">{data.goal}</div>
+      <div className="mt-2 text-base font-extrabold leading-snug">{data.goal}</div>
 
       {answerChips.length > 0 && (
         <div className="mt-2 flex flex-wrap gap-1">
@@ -76,11 +101,56 @@ const GoalNode: React.FC<NodeProps<Node<GoalNodeData>>> = ({ data }) => {
         </div>
       )}
 
-      <div className="mt-3 rounded-lg bg-white/10 px-3 py-1.5 text-xs flex items-center justify-between gap-2">
-        <span className="text-purple-200">Top Pick:</span>
-        <span className="font-bold text-[#6EE7B7] truncate">
-          {data.winnerName} ({data.winnerCost})
-        </span>
+      {/* Single Recommended Decision Block */}
+      <div className="mt-3 rounded-xl bg-white/12 border border-white/15 p-3 space-y-2">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[#6EE7B7]">
+              <Award className="h-3 w-3" /> Recommended Winner
+            </div>
+            <div className="text-sm font-extrabold text-white truncate">{data.winnerName}</div>
+          </div>
+          <div className="text-right shrink-0">
+            <div className="text-[9px] uppercase text-purple-200">True Total</div>
+            <div className="text-sm font-extrabold text-[#6EE7B7]">{data.winnerCost}</div>
+          </div>
+        </div>
+
+        {data.rationale.length > 0 && (
+          <ul className="space-y-1 text-[11px] text-purple-100">
+            {data.rationale.slice(0, 3).map((line, idx) => (
+              <li key={idx} className="flex items-start gap-1.5">
+                <CheckCircle2 className="h-3 w-3 text-[#6EE7B7] shrink-0 mt-0.5" />
+                <span>{line}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        <div className="flex items-center justify-between gap-2 pt-1">
+          <span className="rounded-md bg-white/10 px-2 py-0.5 text-[10px] font-semibold text-[#FDE68A] truncate">
+            {data.savingsSummary}
+          </span>
+          {data.winnerOption && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                const w = data.winnerOption!;
+                data.onJumpToAnchor(
+                  w,
+                  w.sources?.name?.selector || w.sourceSelector,
+                  `Winner: ${w.name}`,
+                  'success',
+                  w.sources?.name?.snippet
+                );
+              }}
+              className="inline-flex items-center gap-1 rounded-lg bg-[#059669] hover:bg-[#047857] px-2.5 py-1 text-[10px] font-bold text-white cursor-pointer shrink-0"
+            >
+              Open Winner Page <ArrowUpRight className="h-3 w-3" />
+            </button>
+          )}
+        </div>
       </div>
 
       <Handle
@@ -98,10 +168,50 @@ const OptionNode: React.FC<NodeProps<Node<OptionNodeData>>> = ({ data }) => {
   const hasConflict = (option.dealbreakerFlags?.length ?? 0) > 0;
   const specEntries = Object.entries(option.specs).slice(0, 4);
   const scores = option.scores;
+  const reasons = option.scoreReasons;
+  const sources = option.sources || {};
+
+  const jumpField = (
+    e: React.MouseEvent,
+    field: SourcedField,
+    fallbackLabel: string,
+    variant: 'spotlight' | 'warning' | 'success' = 'spotlight'
+  ) => {
+    e.stopPropagation();
+    const src: FieldSource | undefined = sources[field];
+    if (!src) return;
+    const targetUrl = src.url || option.productUrl || option.url;
+    onJumpToAnchor(
+      { ...option, url: targetUrl },
+      src.selector,
+      `${fallbackLabel}: ${src.snippet}`,
+      variant,
+      src.snippet
+    );
+  };
+
+  const baseSrc = sources.basePrice;
+  const baseUnverified = option.basePrice !== null && baseSrc?.method === 'ai-unverified';
+  const ratingSrc = sources.rating;
+  const policySrc = sources.policy;
+
+  const metricRows: Array<{
+    key: 'value' | 'specs' | 'fit' | 'trust';
+    label: string;
+    score: number;
+    reason?: string;
+  }> = scores
+    ? [
+        { key: 'value', label: 'Value', score: scores.value, reason: reasons?.value },
+        { key: 'specs', label: 'Specs', score: scores.specs, reason: reasons?.specs },
+        { key: 'fit', label: 'Fit', score: scores.fit, reason: reasons?.fit },
+        { key: 'trust', label: 'Rating', score: scores.trust, reason: reasons?.trust },
+      ]
+    : [];
 
   return (
     <div
-      className={`w-[295px] rounded-2xl border bg-white p-3.5 shadow-md transition-all ${
+      className={`w-[315px] rounded-2xl border bg-white p-3.5 shadow-md transition-all ${
         isWinner
           ? 'border-[#059669] ring-2 ring-[#059669]/20'
           : hasConflict
@@ -117,18 +227,48 @@ const OptionNode: React.FC<NodeProps<Node<OptionNodeData>>> = ({ data }) => {
         className="!bg-[#331E6D] !w-3 !h-3 !border-2 !border-white"
       />
 
-      {/* Header */}
+      {/* Header — clicking product title opens the product page */}
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <button
             type="button"
-            onClick={() => onInspectOption(option)}
-            className="text-left text-sm font-extrabold text-[#1E1B4B] hover:text-[#331E6D] cursor-pointer leading-tight line-clamp-2"
+            onClick={(e) => {
+              e.stopPropagation();
+              onJumpToAnchor(
+                { ...option, url: option.productUrl || option.url },
+                sources.name?.selector || option.sourceSelector,
+                option.name,
+                isWinner ? 'success' : 'spotlight',
+                sources.name?.snippet
+              );
+            }}
+            title="Open product page"
+            className="text-left text-sm font-extrabold text-[#1E1B4B] hover:text-[#331E6D] hover:underline cursor-pointer leading-tight line-clamp-2 inline-flex items-start gap-1"
           >
-            {option.name}
+            <span>{option.name}</span>
+            <ArrowUpRight className="h-3 w-3 shrink-0 mt-0.5 text-[#331E6D]" />
           </button>
-          <div className="mt-0.5 font-mono text-[10px] text-[#64748B] truncate">
-            {option.domain} {option.rating ? `• ★ ${option.rating}` : ''}
+          <div className="mt-0.5 flex flex-wrap items-center gap-1 font-mono text-[10px] text-[#64748B]">
+            <span>{option.domain}</span>
+            {option.rating && (
+              <>
+                <span>•</span>
+                {ratingSrc ? (
+                  <button
+                    type="button"
+                    onClick={(e) => jumpField(e, 'rating', 'Rating')}
+                    className="inline-flex items-center gap-0.5 text-[#331E6D] hover:underline cursor-pointer font-sans font-semibold"
+                    title={`Source: ${ratingSrc.snippet}`}
+                  >
+                    ★ {option.rating} <ExternalLink className="h-2.5 w-2.5" />
+                  </button>
+                ) : (
+                  <span className="font-sans" title="No page source verified">
+                    ★ {option.rating} <span className="text-[#94A3B8]">(no source)</span>
+                  </span>
+                )}
+              </>
+            )}
           </div>
         </div>
 
@@ -146,15 +286,15 @@ const OptionNode: React.FC<NodeProps<Node<OptionNodeData>>> = ({ data }) => {
           >
             {option.badge}
           </span>
-          {scores && (
-            <span className="rounded-md bg-[#F8F9FC] border border-[#E2E8F0] px-1.5 py-0.5 text-[9px] font-extrabold text-[#1E1B4B]">
-              Score {scores.overall}/100
+          {option.scanStatus === 'search_only' && (
+            <span className="rounded-full bg-[#FFFBEB] border border-[#FDE68A] px-1.5 py-0.5 text-[8px] font-bold text-[#D97706]">
+              Search page only
             </span>
           )}
         </div>
       </div>
 
-      {/* Deterministic True-Cost Box */}
+      {/* Sourced True-Cost Box */}
       <div className="mt-2.5 grid grid-cols-2 gap-2 rounded-xl bg-[#F8F9FC] border border-[#E2E8F0] p-2.5">
         <div>
           <div className="text-[9px] font-semibold uppercase text-[#64748B]">
@@ -164,14 +304,32 @@ const OptionNode: React.FC<NodeProps<Node<OptionNodeData>>> = ({ data }) => {
                 ? 'Base Fare'
                 : 'Base Price'}
           </div>
-          <div className="text-sm font-extrabold text-[#331E6D]">
-            {option.category === 'service'
-              ? formatMoney(option.effectiveMonthly, option.currency)
-              : formatMoney(option.basePrice, option.currency)}
-            {option.category === 'service' && option.effectiveMonthly !== null && (
-              <span className="text-[10px] font-normal text-[#64748B]">/mo</span>
-            )}
-          </div>
+          {baseSrc && !baseUnverified ? (
+            <button
+              type="button"
+              onClick={(e) => jumpField(e, 'basePrice', 'Base price')}
+              className="inline-flex items-center gap-1 text-sm font-extrabold text-[#331E6D] hover:underline cursor-pointer"
+              title={`Jump to source: ${baseSrc.snippet}`}
+            >
+              <span>
+                {option.category === 'service'
+                  ? formatMoney(option.effectiveMonthly, option.currency)
+                  : formatMoney(option.basePrice, option.currency)}
+              </span>
+              <ExternalLink className="h-2.5 w-2.5 shrink-0" />
+            </button>
+          ) : (
+            <div className="text-sm font-extrabold text-[#94A3B8]">
+              {option.category === 'service'
+                ? formatMoney(option.effectiveMonthly, option.currency)
+                : formatMoney(option.basePrice, option.currency)}
+              {option.basePrice !== null && (
+                <span className="block text-[9px] font-semibold text-[#D97706]">
+                  {baseUnverified ? '⚠ Unverified' : 'no source'}
+                </span>
+              )}
+            </div>
+          )}
         </div>
         <div className="border-l border-[#E2E8F0] pl-2.5">
           <div className="text-[9px] font-semibold uppercase text-[#64748B]">
@@ -181,45 +339,39 @@ const OptionNode: React.FC<NodeProps<Node<OptionNodeData>>> = ({ data }) => {
                 ? 'All-In Trip'
                 : 'All-In Price'}
           </div>
-          <div className="text-sm font-extrabold text-[#1E1B4B]">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onInspectOption(option);
+            }}
+            className="text-left text-sm font-extrabold text-[#1E1B4B] hover:text-[#331E6D] hover:underline cursor-pointer"
+            title="Inspect sourced cost breakdown"
+          >
             {formatMoney(option.totalCost, option.currency)}
-          </div>
+          </button>
         </div>
       </div>
 
-      {/* Multi-Criteria 4-Bar Breakdown */}
-      {scores && (
-        <div className="mt-2 grid grid-cols-4 gap-1 rounded-lg bg-[#F8F9FC] border border-[#E2E8F0] p-1.5 text-[9px]">
-          {(
-            [
-              ['Value', scores.value],
-              ['Specs', scores.specs],
-              ['Fit', scores.fit],
-              ['Trust', scores.trust],
-            ] as const
-          ).map(([label, val]) => (
-            <div key={label} className="space-y-0.5">
-              <div className="flex items-center justify-between font-semibold text-[#475569]">
-                <span>{label}</span>
-                <span className="text-[#1E1B4B]">{val}</span>
+      {/* Qualitative Tier Breakdown + Reasons (Zero numeric scores) */}
+      {metricRows.length > 0 && (
+        <div className="mt-2 rounded-lg bg-[#F8F9FC] border border-[#E2E8F0] p-2 space-y-1">
+          {metricRows.map((m) => {
+            const tier = toTier(m.score);
+            return (
+              <div key={m.key} className="flex items-start gap-1.5 text-[10px]">
+                <span
+                  className={`rounded-full border px-1.5 py-0.2 text-[9px] font-bold shrink-0 ${TIER_PILL_STYLE[tier]}`}
+                >
+                  {m.label}: {tierLabel(tier)}
+                </span>
+                {m.reason && (
+                  <span className="text-[#475569] leading-tight line-clamp-1">{m.reason}</span>
+                )}
               </div>
-              <div className="h-1 w-full rounded-full bg-[#E2E8F0] overflow-hidden">
-                <div
-                  className={`h-full rounded-full ${
-                    val >= 80 ? 'bg-[#059669]' : val >= 55 ? 'bg-[#331E6D]' : 'bg-[#D97706]'
-                  }`}
-                  style={{ width: `${Math.min(100, Math.max(5, val))}%` }}
-                />
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
-      )}
-
-      {option.verdictNote && (
-        <p className="mt-1.5 text-[10px] leading-snug text-[#475569] line-clamp-2">
-          {option.verdictNote}
-        </p>
       )}
 
       {/* Personal Preference / Dealbreaker Conflicts */}
@@ -237,20 +389,53 @@ const OptionNode: React.FC<NodeProps<Node<OptionNodeData>>> = ({ data }) => {
         </div>
       )}
 
-      {/* Key Specs & Policy (Never Hallucinated) */}
+      {/* Sourced Specs & Policy */}
       <div className="mt-2 space-y-1 text-[10px]">
-        {specEntries.map(([k, v]) => (
-          <div key={k} className="flex items-center justify-between gap-2">
-            <span className="text-[#64748B] truncate">{k}:</span>
-            <span className="font-semibold text-[#1E1B4B] truncate">{v || 'Not stated'}</span>
-          </div>
-        ))}
+        {specEntries.map(([k, v]) => {
+          const specSrc = sources[`spec:${k}` as SourcedField];
+          return (
+            <div key={k} className="flex items-center justify-between gap-2">
+              <span className="text-[#64748B] truncate">{k}:</span>
+              {v ? (
+                specSrc ? (
+                  <button
+                    type="button"
+                    onClick={(e) => jumpField(e, `spec:${k}` as SourcedField, k)}
+                    className="inline-flex items-center gap-1 font-semibold text-[#331E6D] hover:underline truncate max-w-[175px] cursor-pointer"
+                    title={`Source: ${specSrc.snippet}`}
+                  >
+                    <span className="truncate">{v}</span>
+                    <ExternalLink className="h-2.5 w-2.5 shrink-0" />
+                  </button>
+                ) : (
+                  <span className="font-semibold text-[#475569] truncate max-w-[175px]">
+                    {v} <span className="text-[9px] text-[#94A3B8]">(no source)</span>
+                  </span>
+                )
+              ) : (
+                <span className="text-[#94A3B8]">Not stated</span>
+              )}
+            </div>
+          );
+        })}
         <div className="flex items-center justify-between gap-2">
           <span className="text-[#64748B]">Policy / Terms:</span>
           {option.contractOrPolicy ? (
-            <span className="font-semibold text-[#1E1B4B] truncate max-w-[155px]">
-              {option.contractOrPolicy}
-            </span>
+            policySrc ? (
+              <button
+                type="button"
+                onClick={(e) => jumpField(e, 'policy', 'Policy')}
+                className="inline-flex items-center gap-1 font-semibold text-[#331E6D] hover:underline truncate max-w-[175px] cursor-pointer"
+                title={`Source: ${policySrc.snippet}`}
+              >
+                <span className="truncate">{option.contractOrPolicy}</span>
+                <ExternalLink className="h-2.5 w-2.5 shrink-0" />
+              </button>
+            ) : (
+              <span className="font-semibold text-[#475569] truncate max-w-[175px]">
+                {option.contractOrPolicy}
+              </span>
+            )
           ) : (
             <span className="font-bold italic text-[#D97706]">Not stated on this page</span>
           )}
@@ -258,7 +443,7 @@ const OptionNode: React.FC<NodeProps<Node<OptionNodeData>>> = ({ data }) => {
       </div>
 
       {/* Interactive Pre-Ticked Add-on Stripper */}
-      {option.addonCost > 0 && (
+      {option.addonCost > 0 && sources.addon?.method !== 'ai-unverified' && (
         <button
           type="button"
           onClick={(e) => {
@@ -294,7 +479,7 @@ const OptionNode: React.FC<NodeProps<Node<OptionNodeData>>> = ({ data }) => {
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                onJumpToAnchor(option, dp.selector, dp.label, 'warning');
+                onJumpToAnchor(option, dp.selector, dp.label, 'warning', dp.detail);
               }}
               className={`w-full flex items-center justify-between gap-1.5 rounded-lg border px-2 py-1 text-left text-[10px] font-bold transition-all cursor-pointer ${
                 dp.severity === 'crimson'
@@ -320,24 +505,29 @@ const OptionNode: React.FC<NodeProps<Node<OptionNodeData>>> = ({ data }) => {
       <div className="mt-2.5 pt-2 border-t border-[#E2E8F0] flex items-center justify-between gap-2">
         <button
           type="button"
-          onClick={() => onInspectOption(option)}
+          onClick={(e) => {
+            e.stopPropagation();
+            onInspectOption(option);
+          }}
           className="text-[10px] font-bold text-[#331E6D] hover:underline cursor-pointer"
         >
-          Inspect Details
+          Inspect Sources &amp; Cost
         </button>
         <button
           type="button"
-          onClick={() =>
+          onClick={(e) => {
+            e.stopPropagation();
             onJumpToAnchor(
-              option,
-              option.sourceSelector,
+              { ...option, url: option.productUrl || option.url },
+              sources.basePrice?.selector || option.sourceSelector,
               `${option.name}: ${formatMoney(option.totalCost, option.currency)}`,
-              isWinner ? 'success' : 'spotlight'
-            )
-          }
+              isWinner ? 'success' : 'spotlight',
+              sources.basePrice?.snippet
+            );
+          }}
           className="inline-flex items-center gap-1 rounded-lg bg-[#F3F0FF] px-2 py-1 text-[10px] font-bold text-[#331E6D] hover:bg-[#E9E3FF] cursor-pointer"
         >
-          Jump to Source <ExternalLink className="h-2.5 w-2.5" />
+          Open Product <ExternalLink className="h-2.5 w-2.5" />
         </button>
       </div>
     </div>
@@ -358,12 +548,14 @@ interface InnerFlowProps {
 const InnerFlow: React.FC<InnerFlowProps> = ({ nodes, edges, compact }) => {
   const { fitView } = useReactFlow();
   const wrapperRef = useRef<HTMLDivElement>(null);
+  const lastSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
       const el = wrapperRef.current;
       if (el && el.clientWidth > 0 && el.clientHeight > 0) {
-        fitView({ padding: 0.12, duration: 200, maxZoom: 1.1 });
+        lastSizeRef.current = { w: el.clientWidth, h: el.clientHeight };
+        fitView({ padding: 0.14, duration: 200, minZoom: 0.75, maxZoom: 1.05 });
       }
     }, 120);
     return () => window.clearTimeout(timer);
@@ -374,10 +566,17 @@ const InnerFlow: React.FC<InnerFlowProps> = ({ nodes, edges, compact }) => {
     if (!el || typeof ResizeObserver === 'undefined') return;
     let raf = 0;
     const obs = new ResizeObserver(() => {
-      if (el.clientWidth === 0 || el.clientHeight === 0) return;
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      if (w === 0 || h === 0) return;
+      const prev = lastSizeRef.current;
+      const dw = prev.w > 0 ? Math.abs(w - prev.w) / prev.w : 1;
+      const dh = prev.h > 0 ? Math.abs(h - prev.h) / prev.h : 1;
+      if (dw < 0.2 && dh < 0.2) return;
+      lastSizeRef.current = { w, h };
       window.cancelAnimationFrame(raf);
       raf = window.requestAnimationFrame(() => {
-        fitView({ padding: 0.12, duration: 120, maxZoom: 1.1 });
+        fitView({ padding: 0.14, duration: 150, minZoom: 0.75, maxZoom: 1.05 });
       });
     });
     obs.observe(el);
@@ -399,9 +598,12 @@ const InnerFlow: React.FC<InnerFlowProps> = ({ nodes, edges, compact }) => {
         edges={edges}
         nodeTypes={nodeTypes}
         fitView
-        fitViewOptions={{ padding: 0.12, maxZoom: 1.1 }}
+        fitViewOptions={{ padding: 0.14, minZoom: 0.75, maxZoom: 1.05 }}
         minZoom={0.3}
         maxZoom={1.6}
+        panOnScroll
+        zoomOnScroll={false}
+        zoomOnPinch
         proOptions={{ hideAttribution: true }}
       >
         <Background color="#CBD5E1" gap={20} size={1} />
@@ -414,7 +616,7 @@ const InnerFlow: React.FC<InnerFlowProps> = ({ nodes, edges, compact }) => {
         )}
       </ReactFlow>
       <div className="pointer-events-none absolute top-2.5 right-2.5 rounded-lg bg-white/95 border border-[#E2E8F0] px-2.5 py-1 text-[10px] font-medium text-[#64748B] shadow-xs">
-        Drag nodes • Scroll to zoom • Click warnings to highlight tab
+        Drag canvas • Scroll to pan • Pinch / +/- to zoom • Click any price or spec for source
       </div>
     </div>
   );
@@ -428,7 +630,8 @@ interface WhiteboardCanvasProps {
     option: WhiteboardOption,
     selector: string,
     message: string,
-    variant: 'spotlight' | 'warning' | 'success'
+    variant: 'spotlight' | 'warning' | 'success',
+    snippet?: string
   ) => void;
   onSelectOption?: (option: WhiteboardOption) => void;
 }
@@ -442,14 +645,22 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
 }) => {
   const [inspectedOptionId, setInspectedOptionId] = useState<string | null>(null);
 
+  const visibleOptions = useMemo(
+    () =>
+      session.options.filter(
+        (o) => o.scanStatus !== 'blocked_popup' && o.scanStatus !== 'error'
+      ),
+    [session.options]
+  );
+
   const inspectedOption = useMemo(
-    () => session.options.find((o) => o.id === inspectedOptionId) ?? null,
-    [session.options, inspectedOptionId]
+    () => visibleOptions.find((o) => o.id === inspectedOptionId) ?? null,
+    [visibleOptions, inspectedOptionId]
   );
 
   const winnerOption = useMemo(
-    () => session.options.find((o) => o.id === session.recommendation.winnerId),
-    [session.options, session.recommendation.winnerId]
+    () => visibleOptions.find((o) => o.id === session.recommendation.winnerId),
+    [visibleOptions, session.recommendation.winnerId]
   );
 
   const handleInspect = (opt: WhiteboardOption) => {
@@ -458,10 +669,12 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
   };
 
   const nodes: Node[] = useMemo(() => {
-    const count = session.options.length;
-    const spacing = 315;
-    const totalWidth = Math.max(0, (count - 1) * spacing);
-    const goalX = Math.max(0, totalWidth / 2 - 12);
+    const count = visibleOptions.length;
+    const cols = Math.min(3, Math.max(1, count));
+    const spacingX = 340;
+    const rowHeight = 460;
+    const totalTopWidth = Math.max(0, (cols - 1) * spacingX + 315);
+    const goalX = Math.max(0, totalTopWidth / 2 - 215);
 
     const goalNode: Node<GoalNodeData> = {
       id: 'goal',
@@ -471,33 +684,41 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
         goal: session.normalizedGoal || session.prompt,
         category: session.category,
         answers: session.answers,
+        winnerOption,
         winnerName: session.recommendation.winnerName,
         winnerCost: winnerOption
           ? formatMoney(winnerOption.totalCost, winnerOption.currency)
           : 'N/A',
+        savingsSummary: session.recommendation.savingsSummary,
+        rationale: session.recommendation.rationale,
         poweredBy: session.poweredBy,
+        onJumpToAnchor,
       },
     };
 
-    const optionNodes: Node<OptionNodeData>[] = session.options.map((opt, idx) => ({
-      id: opt.id,
-      type: 'optionNode',
-      position: { x: idx * spacing, y: 215 },
-      data: {
-        option: opt,
-        isWinner: opt.id === session.recommendation.winnerId,
-        onToggleAddon,
-        onJumpToAnchor,
-        onInspectOption: handleInspect,
-      },
-    }));
+    const optionNodes: Node<OptionNodeData>[] = visibleOptions.map((opt, idx) => {
+      const col = idx % 3;
+      const row = Math.floor(idx / 3);
+      return {
+        id: opt.id,
+        type: 'optionNode',
+        position: { x: col * spacingX, y: 270 + row * rowHeight },
+        data: {
+          option: opt,
+          isWinner: opt.id === session.recommendation.winnerId,
+          onToggleAddon,
+          onJumpToAnchor,
+          onInspectOption: handleInspect,
+        },
+      };
+    });
 
     return [goalNode, ...optionNodes];
-  }, [session, winnerOption, onToggleAddon, onJumpToAnchor]);
+  }, [session, visibleOptions, winnerOption, onToggleAddon, onJumpToAnchor]);
 
   const edges: Edge[] = useMemo(
     () =>
-      session.options.map((opt) => {
+      visibleOptions.map((opt) => {
         const isWinner = opt.id === session.recommendation.winnerId;
         const hasTraps = opt.darkPatterns.length > 0;
         return {
@@ -511,7 +732,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
           },
         };
       }),
-    [session.options, session.recommendation.winnerId]
+    [visibleOptions, session.recommendation.winnerId]
   );
 
   return (

@@ -1,5 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
+  ArrowUpRight,
+  Award,
   CheckCircle2,
   ChevronRight,
   Clock,
@@ -12,7 +15,6 @@ import {
   RotateCcw,
   Server,
   Settings2,
-  ShieldAlert,
   SlidersHorizontal,
   Sparkles,
   Trash2,
@@ -42,20 +44,22 @@ import type {
   ComparePriority,
   CompareSessionState,
   RawTabExtraction,
+  ScoreTier,
   SiteCandidate,
+  SkippedSite,
   WhiteboardOption,
 } from './compareTypes';
 import { DEMO_SCENARIOS } from './demoScenarios';
-import { RecommendedDecisionCard } from './RecommendedDecisionCard';
 import { closeScannedTabs, detectCategory, openAndScanSites } from './sitePlanner';
 import { extractFromTab, jumpAndHighlightTab } from './tabExtractor';
 import {
   computeRecommendedDecision,
   extractCriteriaKeys,
   formatMoney,
-  recalculateOptionCost,
+  normalizePriority,
+  tierLabel,
+  toTier,
 } from './trueCostEngine';
-import { WhiteboardCanvas } from './WhiteboardCanvas';
 
 interface ComparePanelProps {
   onLayerChange: (layer: ExecutionLayer) => void;
@@ -66,8 +70,14 @@ const PRIORITY_OPTIONS: { id: ComparePriority; label: string }[] = [
   { id: 'balanced', label: 'Balanced' },
   { id: 'best_specs', label: 'Best Specs' },
   { id: 'lowest_cost', label: 'Lowest Price' },
-  { id: 'fewest_traps', label: 'Safest' },
+  { id: 'best_rated', label: 'Best Rated' },
 ];
+
+const TIER_PILL_STYLE: Record<ScoreTier, string> = {
+  high: 'bg-[#ECFDF5] text-[#059669] border-[#A7F3D0]',
+  med: 'bg-[#FFFBEB] text-[#D97706] border-[#FDE68A]',
+  low: 'bg-[#FEF2F2] text-[#DC2626] border-[#FECACA]',
+};
 
 interface OpenTabItem {
   id: number;
@@ -257,7 +267,8 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
     targetCategory: CompareCategory,
     userAnswers: Record<string, string>,
     extractions: RawTabExtraction[],
-    openedTabIds: number[]
+    openedTabIds: number[],
+    skipped: SkippedSite[] = []
   ) => {
     onLayerChange('LAYER_C_DOM');
     setBusyMessage(
@@ -266,14 +277,26 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
         : 'Running deterministic true-cost & dark-pattern engine...'
     );
 
-    const analyzed = await requestAnalyze(
-      goalPrompt,
-      targetCategory,
-      userAnswers,
-      extractions,
-      backendUrl
-    );
-    if (analyzed.fallbackReason) {
+    const analyzed =
+      extractions.length > 0
+        ? await requestAnalyze(goalPrompt, targetCategory, userAnswers, extractions, backendUrl)
+        : {
+            normalizedGoal: normalizedGoal || goalPrompt,
+            options: [],
+            recommendation: {
+              winnerId: '',
+              runnerUpId: null,
+              winnerName: 'No Options',
+              headline: 'All scanned sites were blocked by popups',
+              rationale: ['Open Agent activity to dismiss popups and rescan.'],
+              savingsSummary: 'Check Agent activity',
+            },
+            priorityUsed: normalizePriority(undefined),
+            criteriaKeys: [],
+            poweredBy: 'Local Deterministic Engine',
+            executionLayer: 'LAYER_C_DOM' as const,
+          };
+    if ('fallbackReason' in analyzed && analyzed.fallbackReason) {
       setFallbackNotice(analyzed.fallbackReason);
     } else {
       setFallbackNotice(null);
@@ -294,6 +317,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
           ? analyzed.criteriaKeys
           : extractCriteriaKeys(analyzed.options),
       quarantinedInjections,
+      skipped,
       openedTabIds,
       poweredBy: analyzed.poweredBy,
       executionLayer: analyzed.executionLayer,
@@ -320,7 +344,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
       }))
     );
 
-    const { extractions, openedTabIds } = await openAndScanSites(
+    const { extractions, openedTabIds, skipped } = await openAndScanSites(
       approvedSites,
       (update) => {
         setScanProgress((prev) =>
@@ -331,10 +355,11 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
           )
         );
       },
-      prompt.trim()
+      prompt.trim(),
+      sites
     );
 
-    await finalizeAnalysis(prompt.trim(), category, answers, extractions, openedTabIds);
+    await finalizeAnalysis(prompt.trim(), category, answers, extractions, openedTabIds, skipped);
   };
 
   const handleCompareOpenTabs = async () => {
@@ -353,13 +378,30 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
     );
 
     const extractions: RawTabExtraction[] = [];
+    const skipped: SkippedSite[] = [];
     for (const tab of chosen) {
       const snap = await extractFromTab(tab.id, tab.title, tab.url);
-      extractions.push(snap);
+      if (snap.scanStatus === 'blocked_popup' || snap.scanStatus === 'error') {
+        skipped.push({
+          domain: snap.domain,
+          url: snap.url || tab.url,
+          tabId: tab.id,
+          reason: snap.scanNote || 'Blocked by popup or unable to scan',
+        });
+      } else {
+        extractions.push(snap);
+      }
       setScanProgress((prev) =>
         prev.map((item) =>
           item.siteId === String(tab.id)
-            ? { ...item, step: `Extracted (${snap.detectedPrices.length} price signals)`, done: true }
+            ? {
+                ...item,
+                step:
+                  snap.scanStatus === 'blocked_popup'
+                    ? 'Popup blocked — sent to Agent activity'
+                    : `Extracted (${snap.detectedPrices.length} price signals)`,
+                done: true,
+              }
             : item
         )
       );
@@ -371,26 +413,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
     if (openTabsDealbreakers.trim()) {
       tabAnswers.dealbreakers = openTabsDealbreakers.trim();
     }
-    await finalizeAnalysis(inferredPrompt, inferredCategory, tabAnswers, extractions, []);
-  };
-
-  const handleToggleAddon = async (optionId: string) => {
-    if (!session) return;
-    const recalculated = session.options.map((opt) =>
-      opt.id === optionId ? recalculateOptionCost(opt, !opt.addonEnabled) : opt
-    );
-    const { options, recommendation, priorityUsed } = computeRecommendedDecision(
-      recalculated,
-      session.answers,
-      session.priority
-    );
-    await persistSession({
-      ...session,
-      options,
-      recommendation,
-      priority: priorityUsed,
-      updatedAt: new Date().toISOString(),
-    });
+    await finalizeAnalysis(inferredPrompt, inferredCategory, tabAnswers, extractions, [], skipped);
   };
 
   const handlePriorityChange = async (nextPriority: ComparePriority) => {
@@ -431,9 +454,17 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
     option: WhiteboardOption,
     selector: string,
     message: string,
-    variant: 'spotlight' | 'warning' | 'success'
+    variant: 'spotlight' | 'warning' | 'success',
+    snippet?: string
   ) => {
-    const res = await jumpAndHighlightTab(option.tabId, option.url, selector, message, variant);
+    const res = await jumpAndHighlightTab(
+      option.tabId,
+      option.productUrl || option.url,
+      selector,
+      message,
+      variant,
+      snippet
+    );
     if (res.note) {
       setAnchorNote(res.note);
     } else {
@@ -781,7 +812,6 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
                     <div className="flex items-center justify-between gap-2 text-[10px]">
                       <span className="font-semibold text-[#059669] truncate">
                         Winner: {item.recommendation.winnerName}
-                        {winner?.scores ? ` (${winner.scores.overall}/100)` : ''}
                         {winner ? ` • ${formatMoney(winner.totalCost, winner.currency)}` : ''}
                       </span>
                       <button
@@ -1078,21 +1108,96 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
         </div>
       )}
 
-      {/* STEP 5: VISUAL WHITEBOARD + RECOMMENDED DECISION */}
+      {/* STEP 5: COMPACT WINNER SUMMARY + FULL WHITEBOARD LAUNCHER */}
       {entryMode === 'ask' && flowStep === 'whiteboard' && session && (
         <div className="space-y-2.5">
-          <RecommendedDecisionCard
-            recommendation={session.recommendation}
-            winnerOption={winnerOption}
-            onOpenWinner={(opt) =>
-              void handleJumpToAnchor(
-                opt,
-                opt.sourceSelector,
-                `Winner: ${opt.name}`,
-                'success'
-              )
-            }
-          />
+          {/* Compact Winner Card */}
+          <div className="rounded-2xl border border-[#A7F3D0] bg-gradient-to-br from-[#ECFDF5] via-white to-[#F8F9FC] p-3.5 shadow-sm space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#059669] px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
+                  <Award className="h-3 w-3" /> Top Match
+                </span>
+                {winnerOption ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleJumpToAnchor(
+                        winnerOption,
+                        winnerOption.sources?.name?.selector || winnerOption.sourceSelector,
+                        winnerOption.name,
+                        'success',
+                        winnerOption.sources?.name?.snippet
+                      )
+                    }
+                    className="mt-1.5 text-left text-sm font-extrabold text-[#1E1B4B] hover:text-[#331E6D] hover:underline inline-flex items-start gap-1 cursor-pointer"
+                  >
+                    <span>{winnerOption.name}</span>
+                    <ArrowUpRight className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#059669]" />
+                  </button>
+                ) : (
+                  <h3 className="mt-1.5 text-sm font-extrabold text-[#1E1B4B]">
+                    {session.recommendation.headline}
+                  </h3>
+                )}
+                {winnerOption && (
+                  <div className="font-mono text-[10px] text-[#64748B]">{winnerOption.domain}</div>
+                )}
+              </div>
+
+              {winnerOption && (
+                <div className="text-right shrink-0">
+                  <div className="text-[10px] font-semibold uppercase text-[#64748B]">
+                    {winnerOption.category === 'service' ? '1st-Year Total' : 'True Cost'}
+                  </div>
+                  <div className="text-base font-extrabold text-[#059669]">
+                    {formatMoney(winnerOption.totalCost, winnerOption.currency)}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {winnerOption?.scores && (
+              <div className="flex flex-wrap gap-1">
+                {(
+                  [
+                    ['Value', winnerOption.scores.value, winnerOption.scoreReasons?.value],
+                    ['Specs', winnerOption.scores.specs, winnerOption.scoreReasons?.specs],
+                    ['Fit', winnerOption.scores.fit, winnerOption.scoreReasons?.fit],
+                    ['Rating', winnerOption.scores.trust, winnerOption.scoreReasons?.trust],
+                  ] as const
+                ).map(([lbl, score, reason]) => {
+                  const tier = toTier(score);
+                  return (
+                    <span
+                      key={lbl}
+                      title={reason}
+                      className={`rounded-full border px-2 py-0.5 text-[9px] font-bold ${TIER_PILL_STYLE[tier]}`}
+                    >
+                      {lbl}: {tierLabel(tier)}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+
+            <ul className="space-y-1">
+              {session.recommendation.rationale.slice(0, 2).map((line, idx) => (
+                <li key={idx} className="flex items-start gap-1.5 text-[11px] text-[#475569]">
+                  <CheckCircle2 className="h-3.5 w-3.5 text-[#059669] shrink-0 mt-0.5" />
+                  <span>{line}</span>
+                </li>
+              ))}
+            </ul>
+
+            <button
+              type="button"
+              onClick={handleOpenFullWhiteboard}
+              className="pp-cta-gradient w-full inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-bold text-white shadow-xs cursor-pointer"
+            >
+              <Maximize2 className="h-3.5 w-3.5" /> Open Full Whiteboard ({session.options.length} Options)
+            </button>
+          </div>
 
           {/* Live Multi-Criteria Priority Switcher */}
           <div className="rounded-2xl border border-[#E2E8F0] bg-white px-3 py-2 shadow-xs flex flex-wrap items-center justify-between gap-2">
@@ -1101,7 +1206,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
             </span>
             <div className="inline-flex flex-wrap rounded-xl bg-[#F1F5F9] p-0.5 text-[10px] font-semibold">
               {PRIORITY_OPTIONS.map((p) => {
-                const active = (session.priority || 'balanced') === p.id;
+                const active = normalizePriority(session.priority as string | undefined) === p.id;
                 return (
                   <button
                     key={p.id}
@@ -1120,16 +1225,19 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
             </div>
           </div>
 
-          {/* Whiteboard Action Toolbar */}
+          {/* Action Bar: Agent Activity, Close Tabs, New Compare */}
           <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-2xl border border-[#E2E8F0] bg-white px-3 py-2 shadow-xs">
             <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={handleOpenFullWhiteboard}
-                className="inline-flex items-center gap-1 rounded-xl bg-[#331E6D] px-2.5 py-1.5 text-[10px] font-bold text-white hover:bg-[#271556] cursor-pointer"
-              >
-                <Maximize2 className="h-3 w-3" /> Full-Tab Whiteboard
-              </button>
+              {(session.skipped?.length || 0) + session.quarantinedInjections.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setFirewallDrawerOpen((prev) => !prev)}
+                  className="inline-flex items-center gap-1 rounded-xl border border-[#FDE68A] bg-[#FFFBEB] px-2.5 py-1.5 text-[10px] font-bold text-[#D97706] hover:bg-[#FEF3C7] cursor-pointer"
+                >
+                  <Activity className="h-3 w-3" />
+                  Agent activity ({(session.skipped?.length || 0) + session.quarantinedInjections.length})
+                </button>
+              )}
 
               {session.openedTabIds.length > 0 && (
                 <button
@@ -1154,45 +1262,52 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
             </button>
           </div>
 
-          {/* Quarantined Indirect Prompt Injection Pill */}
-          {session.quarantinedInjections.length > 0 && (
-            <div className="space-y-1.5">
-              <button
-                type="button"
-                onClick={() => setFirewallDrawerOpen((prev) => !prev)}
-                className="inline-flex items-center gap-1.5 rounded-full border border-[#FECACA] bg-[#FEF2F2] px-2.5 py-1 text-[10px] font-bold text-[#DC2626] hover:bg-[#FEE2E2] cursor-pointer"
-              >
-                <ShieldAlert className="h-3.5 w-3.5" />
-                {session.quarantinedInjections.length} Prompt Injection Quarantined
-              </button>
-
-              {firewallDrawerOpen && (
-                <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] p-3 text-[11px] space-y-2">
-                  <div className="flex items-center justify-between font-bold text-[#DC2626]">
-                    <span>Untrusted Reader Firewall Evidence</span>
+          {firewallDrawerOpen &&
+            ((session.skipped?.length || 0) > 0 || session.quarantinedInjections.length > 0) && (
+              <div className="rounded-xl border border-[#E2E8F0] bg-white p-3 text-[11px] space-y-2 shadow-xs">
+                <div className="flex items-center justify-between font-bold text-[#1E1B4B]">
+                  <span>Agent Activity &amp; Firewall</span>
+                  <button
+                    type="button"
+                    onClick={() => setFirewallDrawerOpen(false)}
+                    className="cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                {(session.skipped || []).map((s, idx) => (
+                  <div
+                    key={`${s.domain}-${idx}`}
+                    className="rounded-lg border border-[#FDE68A] bg-[#FFFBEB] p-2 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-[#1E1B4B] truncate">{s.domain}</div>
+                      <div className="text-[10px] text-[#D97706] truncate">{s.reason}</div>
+                    </div>
                     <button
                       type="button"
-                      onClick={() => setFirewallDrawerOpen(false)}
-                      className="cursor-pointer"
+                      onClick={() =>
+                        void jumpAndHighlightTab(s.tabId, s.url, '', s.domain, 'warning')
+                      }
+                      className="rounded-lg bg-white border border-[#E2E8F0] px-2 py-1 text-[10px] font-bold text-[#331E6D] shrink-0 cursor-pointer"
                     >
-                      <X className="h-3.5 w-3.5" />
+                      Open tab
                     </button>
                   </div>
-                  {session.quarantinedInjections.map((inj) => (
-                    <div key={inj.id} className="rounded-lg bg-white border border-[#FECACA] p-2 space-y-1">
-                      <div className="font-mono text-[10px] text-[#991B1B] break-words">
-                        &quot;{inj.snippet}&quot;
-                      </div>
-                      <div className="flex items-center justify-between text-[10px] text-[#7F1D1D]">
-                        <span>{inj.reason}</span>
-                        <span className="font-mono font-bold">{inj.domain}</span>
-                      </div>
+                ))}
+                {session.quarantinedInjections.map((inj) => (
+                  <div key={inj.id} className="rounded-lg bg-[#FEF2F2] border border-[#FECACA] p-2 space-y-1">
+                    <div className="font-mono text-[10px] text-[#991B1B] break-words">
+                      &quot;{inj.snippet}&quot;
                     </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
+                    <div className="flex items-center justify-between text-[10px] text-[#7F1D1D]">
+                      <span>{inj.reason}</span>
+                      <span className="font-mono font-bold">{inj.domain}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
 
           {anchorNote && (
             <div className="flex items-center justify-between gap-2 rounded-xl border border-[#DDD6FE] bg-[#F3F0FF] px-3 py-1.5 text-[10px] font-semibold text-[#331E6D]">
@@ -1202,13 +1317,6 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ onLayerChange, onBus
               </button>
             </div>
           )}
-
-          <WhiteboardCanvas
-            session={session}
-            compact
-            onToggleAddon={(id) => void handleToggleAddon(id)}
-            onJumpToAnchor={(opt, sel, msg, variant) => void handleJumpToAnchor(opt, sel, msg, variant)}
-          />
         </div>
       )}
     </div>
