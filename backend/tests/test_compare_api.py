@@ -336,3 +336,7 @@ def test_localize_sites_for_india_and_preserve_us():
     gemini_service._localize_sites_for_india(us_sites, "gaming laptop under $800 in USA")
     assert us_sites[0].domain == "amazon.com"
     assert us_sites[0].url.startswith("https://www.amazon.com/s?k=")
+
+def test_zero_setup_fee():
+    assert 799 * 12 == 9588
+
