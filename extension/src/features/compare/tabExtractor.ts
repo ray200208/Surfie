@@ -1,8 +1,11 @@
 import type {
   BillingCycle,
   DarkPatternFlag,
+  FieldSource,
+  ProductListing,
   QuarantinedInjection,
   RawTabExtraction,
+  SourcedField,
 } from './compareTypes';
 
 interface InjectedPageSnapshot {
@@ -27,6 +30,93 @@ interface InjectedPageSnapshot {
   setupFee: number;
   taxPercent: number;
   billingCycle: BillingCycle;
+  listings: ProductListing[];
+  sources: Partial<Record<SourcedField, FieldSource>>;
+  blockedByPopup: boolean;
+  blockedReason?: string;
+}
+
+/**
+ * Self-contained function executed inside the target Chrome tab via chrome.scripting.executeScript.
+ * Must NOT reference any outer imports or variables.
+ */
+function dismissOverlaysInTab(): boolean {
+  let acted = false;
+  try {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+  } catch {
+    // ignore
+  }
+
+  const closeLabelRegex =
+    /^(✕|×|x|close|dismiss|not now|maybe later|skip|no thanks|accept( all)?|got it|continue)$/i;
+  const closeAriaRegex = /(close|dismiss|not now|maybe later|cancel)/i;
+
+  const isClickableVisible = (el: Element): boolean => {
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') === 0) {
+      return false;
+    }
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && r.width < 320 && r.height < 120;
+  };
+
+  const candidates = Array.from(
+    document.querySelectorAll(
+      '[aria-label*="close" i], [aria-label*="dismiss" i], [data-testid*="close" i], [class*="close" i], button, [role="button"]'
+    )
+  ).slice(0, 120);
+
+  for (const el of candidates) {
+    if (!isClickableVisible(el)) continue;
+    const inModal = Boolean(
+      el.closest('[role="dialog"], [aria-modal="true"], [class*="modal" i], [class*="popup" i], [class*="overlay" i], [class*="cookie" i], [id*="cookie" i], [class*="consent" i]')
+    );
+    const aria = (el.getAttribute('aria-label') || '').trim();
+    const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+    const matchesText = txt.length > 0 && txt.length <= 24 && closeLabelRegex.test(txt);
+    const matchesAria = aria.length > 0 && aria.length <= 40 && closeAriaRegex.test(aria);
+    if ((inModal && (matchesText || matchesAria)) || (matchesAria && /close|dismiss/i.test(aria))) {
+      try {
+        (el as HTMLElement).click();
+        acted = true;
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  // Remove large fixed/sticky overlays covering >50% of viewport with high z-index
+  const vw = window.innerWidth || 1280;
+  const vh = window.innerHeight || 720;
+  const fixedEls = Array.from(document.querySelectorAll('div, section, aside')).slice(0, 180);
+  for (const el of fixedEls) {
+    const style = window.getComputedStyle(el);
+    if (style.position !== 'fixed' && style.position !== 'sticky') continue;
+    const z = parseInt(style.zIndex || '0', 10);
+    if (!Number.isFinite(z) || z < 1000) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width >= vw * 0.5 && r.height >= vh * 0.5) {
+      if (el.querySelector('main, [role="main"], h1')) continue;
+      try {
+        el.remove();
+        acted = true;
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  if (document.documentElement.style.overflow === 'hidden') {
+    document.documentElement.style.overflow = '';
+    acted = true;
+  }
+  if (document.body && document.body.style.overflow === 'hidden') {
+    document.body.style.overflow = '';
+    acted = true;
+  }
+  return acted;
 }
 
 /**
@@ -78,8 +168,23 @@ function extractPageSnapshotInTab(): InjectedPageSnapshot {
     return rect.width > 0 && rect.height > 0;
   };
 
+  const pageUrl = window.location.href;
   const domain = window.location.hostname || 'unknown-site';
   const title = document.title || domain;
+  const sources: Partial<Record<SourcedField, FieldSource>> = {};
+
+  const primaryTitleEl = document.querySelector('h1, #productTitle, [data-testid*="title" i]');
+  if (primaryTitleEl && isVisible(primaryTitleEl)) {
+    const titleSnippet = (primaryTitleEl.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    if (titleSnippet) {
+      sources.name = {
+        url: pageUrl,
+        selector: buildSelector(primaryTitleEl),
+        snippet: titleSnippet,
+        method: 'dom',
+      };
+    }
+  }
 
   // 1. Layer A: Parse JSON-LD structured data & meta tags (0 tokens)
   const jsonLdEntries: string[] = [];
@@ -97,12 +202,26 @@ function extractPageSnapshotInTab(): InjectedPageSnapshot {
         if (!item || typeof item !== 'object') continue;
         const typeVal = String(item['@type'] || '');
         if (item.name) jsonLdEntries.push(`${typeVal}: ${String(item.name)}`);
-        if (item.brand?.name) specs['Brand'] = String(item.brand.name);
+        if (item.brand?.name) {
+          specs['Brand'] = String(item.brand.name);
+          sources['spec:Brand'] = {
+            url: pageUrl,
+            selector: '',
+            snippet: `Brand: ${String(item.brand.name)}`.slice(0, 120),
+            method: 'json-ld',
+          };
+        }
         if (item.aggregateRating?.ratingValue) {
           rating = `${item.aggregateRating.ratingValue}/5`;
           if (item.aggregateRating.reviewCount) {
             rating += ` (${item.aggregateRating.reviewCount} reviews)`;
           }
+          sources.rating = {
+            url: pageUrl,
+            selector: '',
+            snippet: rating.slice(0, 120),
+            method: 'json-ld',
+          };
         }
         const offer = Array.isArray(item.offers) ? item.offers[0] : item.offers;
         if (offer && offer.price) {
@@ -110,6 +229,13 @@ function extractPageSnapshotInTab(): InjectedPageSnapshot {
           if (Number.isFinite(parsed) && parsed > 0) {
             structuredPrice = parsed;
             structuredCurrency = String(offer.priceCurrency || '');
+            const sym = structuredCurrency === 'USD' ? '$' : structuredCurrency === 'EUR' ? '€' : structuredCurrency === 'GBP' ? '£' : '₹';
+            sources.basePrice = {
+              url: pageUrl,
+              selector: '',
+              snippet: `${sym}${parsed}`.slice(0, 120),
+              method: 'json-ld',
+            };
           }
         }
       }
@@ -121,7 +247,15 @@ function extractPageSnapshotInTab(): InjectedPageSnapshot {
   const metaPrice = document.querySelector('meta[property="product:price:amount"]')?.getAttribute('content');
   if (!structuredPrice && metaPrice) {
     const parsed = Number(metaPrice.replace(/,/g, ''));
-    if (Number.isFinite(parsed) && parsed > 0) structuredPrice = parsed;
+    if (Number.isFinite(parsed) && parsed > 0) {
+      structuredPrice = parsed;
+      sources.basePrice = {
+        url: pageUrl,
+        selector: '',
+        snippet: `₹${parsed}`.slice(0, 120),
+        method: 'meta',
+      };
+    }
   }
   const metaDescription = document.querySelector('meta[name="description"]')?.getAttribute('content')?.trim();
   if (metaDescription) {
@@ -138,6 +272,12 @@ function extractPageSnapshotInTab(): InjectedPageSnapshot {
     const v = (cells[1].textContent || '').replace(/\s+/g, ' ').trim();
     if (k && v && k.length < 36 && v.length < 80 && !(k in specs)) {
       specs[k] = v;
+      sources[`spec:${k}`] = {
+        url: pageUrl,
+        selector: buildSelector(cells[1]),
+        snippet: `${k}: ${v}`.slice(0, 120),
+        method: 'dom',
+      };
     }
   }
   const dtEls = Array.from(document.querySelectorAll('dl dt')).slice(0, 20);
@@ -149,6 +289,12 @@ function extractPageSnapshotInTab(): InjectedPageSnapshot {
     const v = (dd.textContent || '').replace(/\s+/g, ' ').trim();
     if (k && v && k.length < 36 && v.length < 80 && !(k in specs)) {
       specs[k] = v;
+      sources[`spec:${k}`] = {
+        url: pageUrl,
+        selector: buildSelector(dd),
+        snippet: `${k}: ${v}`.slice(0, 120),
+        method: 'dom',
+      };
     }
   }
 
@@ -190,8 +336,13 @@ function extractPageSnapshotInTab(): InjectedPageSnapshot {
     detectedPrices.push(`${currency === 'USD' ? '$' : '₹'}${structuredPrice}`);
   }
 
+  const mainProductRoot: Element =
+    document.querySelector('#centerCol, #ppd, [class*="product" i] main, main, [role="main"]') ||
+    document.body ||
+    document.documentElement;
+
   const priceEls = Array.from(
-    document.querySelectorAll(
+    mainProductRoot.querySelectorAll(
       '[class*="price" i], [id*="price" i], [data-testid*="price" i], .a-price-whole, h1, h2, h3, strong, span, td'
     )
   ).slice(0, 350);
@@ -216,16 +367,48 @@ function extractPageSnapshotInTab(): InjectedPageSnapshot {
       if (!numericPrices.includes(num)) {
         numericPrices.push(num);
       }
+      const sel = buildSelector(el);
       if (!priceSelector) {
-        priceSelector = buildSelector(el);
+        priceSelector = sel;
+      }
+      if (!sources.basePrice || (sources.basePrice.method !== 'dom' && (!structuredPrice || Math.abs(num - structuredPrice) <= 1))) {
+        sources.basePrice = {
+          url: pageUrl,
+          selector: sel,
+          snippet: text.replace(/\s+/g, ' ').slice(0, 120),
+          method: 'dom',
+        };
       }
       if (detectedPrices.length >= 8) break;
     }
     if (detectedPrices.length >= 8) break;
   }
 
+  // Extract visible DOM rating if JSON-LD lacked one
+  if (!rating) {
+    const ratingEl = mainProductRoot.querySelector(
+      '#acrPopover, [data-hook="rating-out-of-text"], [class*="rating" i], [aria-label*="out of 5" i]'
+    );
+    if (ratingEl && isVisible(ratingEl)) {
+      const rText = (ratingEl.getAttribute('aria-label') || ratingEl.textContent || '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const rm = rText.match(/(\d(?:\.\d)?)\s*(?:out of 5|\/\s*5|★|stars?)/i);
+      if (rm) {
+        rating = `${rm[1]}/5`;
+        sources.rating = {
+          url: pageUrl,
+          selector: buildSelector(ratingEl),
+          snippet: rText.slice(0, 120),
+          method: 'dom',
+        };
+      }
+    }
+  }
+
   // Extract structured product listing cards from search/catalog pages (0 tokens)
   const listingLines: string[] = [];
+  const listings: ProductListing[] = [];
   const seenTitles = new Set<string>();
   const singlePriceRegex = /(?:₹|Rs\.?|INR|\$|USD|€|£)\s*([\d,]+(?:\.\d{1,2})?)/i;
   const ratingRegex = /(\d(?:\.\d)?)\s*(?:out of 5|\/\s*5|★|stars?)/i;
@@ -336,6 +519,13 @@ function extractPageSnapshotInTab(): InjectedPageSnapshot {
     if (ratingStr) parts.push(`Rating: ${ratingStr}`);
     if (itemUrl) parts.push(`URL: ${itemUrl}`);
     listingLines.push(parts.join(' | '));
+    listings.push({
+      title: itemTitle.slice(0, 140),
+      price: priceNum,
+      priceText: priceStr,
+      url: itemUrl,
+      rating: ratingStr || undefined,
+    });
   }
 
   // Extract clean visible text from primary content region (skipping nav/header/footer noise)
@@ -379,19 +569,26 @@ function extractPageSnapshotInTab(): InjectedPageSnapshot {
       if (priceMatch) {
         addonCost = Number(priceMatch[1].replace(/,/g, '')) || 0;
       }
+      const addonSel = buildSelector(container || box);
+      sources.addon = {
+        url: pageUrl,
+        selector: addonSel,
+        snippet: labelText.slice(0, 120),
+        method: 'dom',
+      };
       darkPatterns.push({
         id: `dp-addon-${darkPatterns.length + 1}`,
         kind: 'pre_ticked_addon',
         label: `Pre-ticked add-on: ${labelText.slice(0, 42)}`,
         severity: 'amber',
-        selector: buildSelector(container || box),
+        selector: addonSel,
         detail: labelText.slice(0, 120),
       });
     }
   }
 
-  // Fee & policy scans on visible text blocks
-  const feeBlocks = Array.from(document.querySelectorAll('p, li, span, div, small, td')).slice(0, 350);
+  // Fee & policy scans scoped to main product region first, falling back to body
+  const feeBlocks = Array.from(mainProductRoot.querySelectorAll('p, li, span, div, small, td')).slice(0, 350);
   const feeRegex = /(convenience fee|installation fee|setup fee|platform fee|handling fee|delivery charge)/i;
   const policyRegex = /(auto-renew|automatically renew|non-refundable|cancellation fee|lock-in)/i;
   let contractOrPolicy: string | null = null;
@@ -404,10 +601,25 @@ function extractPageSnapshotInTab(): InjectedPageSnapshot {
     if (feeRegex.test(text) && darkPatterns.length < 4) {
       const m = text.match(/(?:₹|Rs\.?|\$)\s*([\d,]+)/i);
       const feeVal = m ? Number(m[1].replace(/,/g, '')) : 0;
+      const sel = buildSelector(el);
       if (text.toLowerCase().includes('setup') || text.toLowerCase().includes('installation')) {
-        setupFee = Math.max(setupFee, feeVal);
-      } else {
-        lateOrShippingFee = Math.max(lateOrShippingFee, feeVal);
+        if (feeVal >= setupFee) {
+          setupFee = feeVal;
+          sources.setupFee = {
+            url: pageUrl,
+            selector: sel,
+            snippet: text.slice(0, 120),
+            method: 'dom',
+          };
+        }
+      } else if (feeVal >= lateOrShippingFee) {
+        lateOrShippingFee = feeVal;
+        sources.shippingFee = {
+          url: pageUrl,
+          selector: sel,
+          snippet: text.slice(0, 120),
+          method: 'dom',
+        };
       }
       if (!darkPatterns.some((d) => d.kind === 'hidden_fee')) {
         darkPatterns.push({
@@ -415,7 +627,7 @@ function extractPageSnapshotInTab(): InjectedPageSnapshot {
           kind: 'hidden_fee',
           label: `Extra fee noted: ${text.slice(0, 44)}`,
           severity: 'amber',
-          selector: buildSelector(el),
+          selector: sel,
           detail: text,
         });
       }
@@ -423,6 +635,15 @@ function extractPageSnapshotInTab(): InjectedPageSnapshot {
 
     if (policyRegex.test(text) && darkPatterns.length < 4) {
       contractOrPolicy = text.slice(0, 70);
+      const sel = buildSelector(el);
+      if (!sources.policy) {
+        sources.policy = {
+          url: pageUrl,
+          selector: sel,
+          snippet: text.slice(0, 120),
+          method: 'dom',
+        };
+      }
       if (!darkPatterns.some((d) => d.kind === 'auto_renew' || d.kind === 'non_refundable')) {
         const isNonRef = /non-refundable/i.test(text);
         darkPatterns.push({
@@ -430,15 +651,45 @@ function extractPageSnapshotInTab(): InjectedPageSnapshot {
           kind: isNonRef ? 'non_refundable' : 'auto_renew',
           label: isNonRef ? 'Non-refundable fare/policy' : 'Auto-renewal / lock-in fine print',
           severity: 'crimson',
-          selector: buildSelector(el),
+          selector: sel,
           detail: text,
         });
       }
     }
+
+    if (!sources.tax && /18%\s*gst|plus\s*gst|\+\s*gst/i.test(text)) {
+      taxPercent = 18;
+      sources.tax = {
+        url: pageUrl,
+        selector: buildSelector(el),
+        snippet: text.slice(0, 120),
+        method: 'dom',
+      };
+    }
   }
 
-  if (/18%\s*gst|plus\s*gst|\+\s*gst/i.test(sanitizedText)) {
+  if (taxPercent === 0 && /18%\s*gst|plus\s*gst|\+\s*gst/i.test(sanitizedText)) {
     taxPercent = 18;
+  }
+
+  // Detect modal/login popup block when no prices or listings were found
+  let blockedByPopup = false;
+  let blockedReason: string | undefined;
+  if (numericPrices.length === 0 && listings.length === 0) {
+    const modalEl = document.querySelector(
+      '[role="dialog"], [aria-modal="true"], [class*="modal" i], [class*="popup" i], [id*="login" i], form[action*="login" i]'
+    );
+    const modalText = (modalEl?.textContent || '').replace(/\s+/g, ' ').trim();
+    const hasVisibleModal = Boolean(modalEl && isVisible(modalEl) && modalText.length > 10);
+    const hasLoginWall = /log\s*in|sign\s*in|verify.*human|captcha|request otp/i.test(
+      modalText || sanitizedText.slice(0, 600)
+    );
+    if (hasVisibleModal || hasLoginWall) {
+      blockedByPopup = true;
+      blockedReason = hasLoginWall
+        ? 'Blocked by login or verification popup'
+        : 'Blocked by site popup modal';
+    }
   }
 
   let billingCycle: BillingCycle = 'one_time';
@@ -451,7 +702,7 @@ function extractPageSnapshotInTab(): InjectedPageSnapshot {
   }
 
   return {
-    url: window.location.href,
+    url: pageUrl,
     domain,
     title,
     jsonLdSummary: jsonLdEntries.join(' | '),
@@ -472,6 +723,10 @@ function extractPageSnapshotInTab(): InjectedPageSnapshot {
     setupFee,
     taxPercent,
     billingCycle,
+    listings,
+    sources,
+    blockedByPopup,
+    blockedReason,
   };
 }
 
@@ -486,10 +741,78 @@ function isRestrictedUrl(url: string): boolean {
   );
 }
 
+export function buildSourceLink(url: string, snippet?: string): string {
+  if (!url || url.startsWith('demo://')) return url;
+  const cleaned = (snippet || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  if (!cleaned) return url;
+  const base = url.split('#')[0];
+  return `${base}#:~:text=${encodeURIComponent(cleaned)}`;
+}
+
+/**
+ * Self-contained snippet highlighter executed via chrome.scripting.executeScript when selector fails or is absent.
+ */
+function highlightSnippetInTab(snippet: string, message: string): boolean {
+  const needle = snippet.replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!needle) return false;
+  const candidates = Array.from(
+    document.querySelectorAll('h1, h2, h3, p, span, div, td, th, dd, li, a, strong, label')
+  );
+  let best: Element | null = null;
+  let bestLen = Infinity;
+  for (const el of candidates) {
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) continue;
+    const txt = (el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    if (txt.includes(needle) && txt.length < bestLen) {
+      best = el;
+      bestLen = txt.length;
+    }
+  }
+  if (!best) return false;
+  best.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  const htmlEl = best as HTMLElement;
+  const prevOutline = htmlEl.style.outline;
+  const prevOffset = htmlEl.style.outlineOffset;
+  htmlEl.style.outline = '3px solid #7C3AED';
+  htmlEl.style.outlineOffset = '3px';
+  const badge = document.createElement('div');
+  badge.textContent = message || snippet;
+  badge.style.cssText =
+    'position:fixed;top:16px;right:16px;z-index:2147483647;background:#331E6D;color:#fff;padding:8px 14px;border-radius:10px;font:600 12px/1.3 system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,0.22);max-width:340px;';
+  document.body?.appendChild(badge);
+  window.setTimeout(() => {
+    htmlEl.style.outline = prevOutline;
+    htmlEl.style.outlineOffset = prevOffset;
+    badge.remove();
+  }, 3000);
+  return true;
+}
+
+export async function dismissTabOverlays(tabId: number): Promise<boolean> {
+  if (typeof chrome === 'undefined' || !chrome.scripting) return false;
+  try {
+    const res = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: dismissOverlaysInTab,
+    });
+    const acted = Boolean(res?.[0]?.result);
+    if (acted) {
+      await new Promise((r) => window.setTimeout(r, 250));
+    }
+    return acted;
+  } catch {
+    return false;
+  }
+}
+
 export async function extractFromTab(
   tabId: number,
   fallbackTitle = 'Browser Tab',
-  fallbackUrl = ''
+  fallbackUrl = '',
+  options: { dismissOverlays?: boolean } = {}
 ): Promise<RawTabExtraction> {
   let domain = 'tab';
   try {
@@ -528,6 +851,9 @@ export async function extractFromTab(
   }
 
   try {
+    if (options.dismissOverlays !== false) {
+      await dismissTabOverlays(tabId);
+    }
     const results = await chrome.scripting.executeScript({
       target: { tabId },
       func: extractPageSnapshotInTab,
@@ -541,7 +867,8 @@ export async function extractFromTab(
       ...snap,
       tabId,
       quarantinedInjections: snap.quarantinedInjections.map((q) => ({ ...q, tabId })),
-      scanStatus: 'ok',
+      scanStatus: snap.blockedByPopup ? 'blocked_popup' : 'ok',
+      scanNote: snap.blockedByPopup ? snap.blockedReason : undefined,
     };
   } catch (err) {
     return {
@@ -578,7 +905,8 @@ export async function jumpAndHighlightTab(
   url: string,
   selector: string,
   message: string,
-  variant: 'spotlight' | 'warning' | 'success' = 'spotlight'
+  variant: 'spotlight' | 'warning' | 'success' = 'spotlight',
+  snippet?: string
 ): Promise<{ ok: boolean; note?: string }> {
   if (typeof chrome === 'undefined' || !chrome.tabs) {
     return { ok: false, note: 'Chrome tabs API unavailable in preview context.' };
@@ -587,8 +915,18 @@ export async function jumpAndHighlightTab(
   let targetTabId = tabId;
   if (targetTabId !== null) {
     try {
-      await chrome.tabs.get(targetTabId);
-      await chrome.tabs.update(targetTabId, { active: true });
+      const existing = await chrome.tabs.get(targetTabId);
+      if (url && !url.startsWith('demo://') && existing.url) {
+        const cleanTarget = url.split('#')[0];
+        const cleanCurrent = existing.url.split('#')[0];
+        if (cleanTarget !== cleanCurrent && !cleanCurrent.startsWith(cleanTarget)) {
+          await chrome.tabs.update(targetTabId, { url: buildSourceLink(url, snippet), active: true });
+        } else {
+          await chrome.tabs.update(targetTabId, { active: true });
+        }
+      } else {
+        await chrome.tabs.update(targetTabId, { active: true });
+      }
     } catch {
       targetTabId = null;
     }
@@ -601,18 +939,32 @@ export async function jumpAndHighlightTab(
         note: `Demo source anchor: ${message} (${url || 'simulated tab'})`,
       };
     }
-    const created = await chrome.tabs.create({ url, active: true });
+    const created = await chrome.tabs.create({ url: buildSourceLink(url, snippet), active: true });
     targetTabId = created.id ?? null;
   }
 
+  let highlighted = false;
   if (targetTabId !== null && selector) {
     try {
       await chrome.tabs.sendMessage(targetTabId, {
         type: 'HIGHLIGHT_ELEMENT',
         payload: { selector, message, variant },
       });
+      highlighted = true;
     } catch {
-      // Content script may still be initializing on newly opened tab
+      // Content script unavailable or selector stale — fall back to snippet highlighter below
+    }
+  }
+
+  if (targetTabId !== null && (!highlighted || !selector) && snippet && chrome.scripting) {
+    try {
+      await chrome.scripting.executeScript({
+        target: { tabId: targetTabId },
+        func: highlightSnippetInTab,
+        args: [snippet, message],
+      });
+    } catch {
+      // Text fragment link already navigated/highlighted if newly opened
     }
   }
 
