@@ -56,4 +56,20 @@ python scripts/brownie/install_hooks.py
 
 ## Recent Progress (Live Commit Changelog)
 
-- Initial repository setup and core architecture milestones committed on `main`.
+### New Features (`whack`)
+- `2cb378d` add conventional commit prefix mapping to readme generator
+- `973d9ab` add stored user name, multilingual routing, and ElevenLabs status/TTS tester
+- `4f07920` revamp home screen and add ElevenLabs EN/HI/TA/TE STT and TTS
+
+### AI & ML (`brainwave`)
+- `0c5e9f3` bump default gemini model version to 3.8 flash
+- `854984b` improve AI handling in classify commit script and generate readme sc
+- `6d204b1` implement AI logic in .githooks, .github (5 files)
+
+### Bug Fixes (`unbreak`)
+- `049404a` use free-tier premade ElevenLabs voice and auto-resolve on 402
+- `debfca8` prioritize fast Gemini lite failover, Indian search URLs, and concrete product extraction
+
+### Testing & Validation (`checkpoint`)
+- `70b3c6e` add test case for zero setup fee calculations
+- `a944b0c` add checks for demo test works well browney challenge
