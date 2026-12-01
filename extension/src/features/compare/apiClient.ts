@@ -168,6 +168,7 @@ export async function probeBackendGemini(baseUrl: string): Promise<BackendHealth
     const data = (await res.json()) as {
       status?: string;
       geminiConfigured?: boolean;
+      serperConfigured?: boolean;
       fastModel?: string;
       fallbackModels?: string[];
       liveOk?: boolean;
@@ -178,6 +179,7 @@ export async function probeBackendGemini(baseUrl: string): Promise<BackendHealth
     return {
       online: data.status === 'ok',
       geminiConfigured: Boolean(data.geminiConfigured),
+      serperConfigured: Boolean(data.serperConfigured),
       fastModel: data.fastModel,
       fallbackModels: data.fallbackModels,
       liveOk: data.liveOk,

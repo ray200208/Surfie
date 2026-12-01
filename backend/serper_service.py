@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import os
 import re
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote_plus, urlparse
 
 import httpx
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).resolve().parent / ".env")
 
 SERPER_SHOPPING_URL = "https://google.serper.dev/shopping"
 SERPER_SEARCH_URL = "https://google.serper.dev/search"
