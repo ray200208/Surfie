@@ -1,6 +1,6 @@
 import { sendToActiveTab, sendToTab, type ReplayStepResult } from '../../shared/messages';
 import { deleteWorkflowRecipe, saveAllWorkflowRecipes, saveWorkflowRecipe } from '../../shared/storage';
-import type { DailyBriefingData, PageSnapshot, WorkflowRecipe, WorkflowStep } from '../../shared/types';
+import type { PageSnapshot, WorkflowRecipe, WorkflowStep } from '../../shared/types';
 
 export type StepStatus = 'pending' | 'running' | 'awaiting' | 'completed' | 'failed' | 'skipped';
 
@@ -219,7 +219,104 @@ export async function ensureStepPage(
   throw new Error(`Expected page ${step.url} but the browser is on ${cur?.url ?? 'an unknown page'}`);
 }
 
-/** Attach chrome.debugger to set a local file path on `<input type="file">`, detaching cleanly in `finally`. */
+/** Normalize a local file path or `file://` URL (stripping quotes and decoding URI components). */
+export function normalizeUploadPath(raw: string): string {
+  let clean = raw.trim().replace(/^["']+|["']+$/g, '');
+  if (/^file:\/\//i.test(clean)) {
+    try {
+      const u = new URL(clean);
+      let p = decodeURIComponent(u.pathname);
+      // Windows file:///C:/Users/... -> C:\Users\...
+      if (/^\/[A-Za-z]:\//.test(p)) {
+        p = p.slice(1).replace(/\//g, '\\');
+      }
+      clean = p;
+    } catch {
+      clean = clean.replace(/^file:\/\/\/?/i, '');
+    }
+  }
+  return clean;
+}
+
+/** Helper: attach to a single Debuggee (tabId or OOPIF targetId), find `<input type="file">`, and set files. */
+async function trySetFileOnTarget(
+  target: chrome.debugger.Debuggee,
+  selector: string,
+  filePath: string
+): Promise<boolean> {
+  const collectDocRoots = (node: Record<string, unknown> | undefined, out: number[] = []): number[] => {
+    if (!node || typeof node !== 'object') return out;
+    if (typeof node.nodeId === 'number' && node.nodeType === 9) out.push(node.nodeId);
+    if (node.contentDocument && typeof node.contentDocument === 'object') {
+      collectDocRoots(node.contentDocument as Record<string, unknown>, out);
+    }
+    if (Array.isArray(node.children)) {
+      for (const child of node.children) collectDocRoots(child as Record<string, unknown>, out);
+    }
+    if (Array.isArray(node.shadowRoots)) {
+      for (const sr of node.shadowRoots) collectDocRoots(sr as Record<string, unknown>, out);
+    }
+    return out;
+  };
+
+  let attached = false;
+  try {
+    await chrome.debugger.attach(target, '1.3');
+    attached = true;
+    const doc = (await chrome.debugger.sendCommand(target, 'DOM.getDocument', { depth: -1, pierce: true })) as {
+      root?: Record<string, unknown>;
+    };
+    const docRoots = collectDocRoots(doc?.root);
+    for (const sel of [selector, 'input[type="file"]']) {
+      if (!sel) continue;
+      for (const rootId of docRoots) {
+        try {
+          const found = (await chrome.debugger.sendCommand(target, 'DOM.querySelector', {
+            nodeId: rootId,
+            selector: sel,
+          })) as { nodeId?: number };
+          if (found?.nodeId) {
+            await chrome.debugger.sendCommand(target, 'DOM.setFileInputFiles', {
+              nodeId: found.nodeId,
+              files: [filePath],
+            });
+            // Ensure React/Closure listeners see the file selection immediately
+            try {
+              const resolved = (await chrome.debugger.sendCommand(target, 'DOM.resolveNode', {
+                nodeId: found.nodeId,
+              })) as { object?: { objectId?: string } };
+              if (resolved?.object?.objectId) {
+                await chrome.debugger.sendCommand(target, 'Runtime.callFunctionOn', {
+                  objectId: resolved.object.objectId,
+                  functionDeclaration: `function() {
+                    this.dispatchEvent(new Event('input', { bubbles: true }));
+                    this.dispatchEvent(new Event('change', { bubbles: true }));
+                  }`,
+                });
+              }
+            } catch {
+              /* DOM.setFileInputFiles already fires native change on most browsers */
+            }
+            return true;
+          }
+        } catch {
+          /* try next root/selector */
+        }
+      }
+    }
+    return false;
+  } finally {
+    if (attached) {
+      try {
+        await chrome.debugger.detach(target);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
+/** Attach chrome.debugger to set a local file path or `file://` link on `<input type="file">` (including OOPIF iframes). */
 export async function uploadFileViaDebugger(
   tabId: number,
   selector: string,
@@ -228,55 +325,77 @@ export async function uploadFileViaDebugger(
   if (!chrome.debugger?.attach) {
     throw new Error('chrome.debugger API unavailable. Ensure "debugger" permission is enabled and reload the extension.');
   }
-  const target: chrome.debugger.Debuggee = { tabId };
-  let attached = false;
-  try {
-    await chrome.debugger.attach(target, '1.3');
-    attached = true;
-    let lastErr: unknown;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        const doc = (await chrome.debugger.sendCommand(target, 'DOM.getDocument', { depth: -1, pierce: true })) as {
-          root?: { nodeId?: number };
-        };
-        if (!doc?.root?.nodeId) {
-          throw new Error('Failed to retrieve DOM document root via chrome.debugger.');
+
+  const cleanPath = normalizeUploadPath(filePath);
+
+  // Initial settle delay so laggy modals / Google Drive Picker iframes finish mounting before first probe
+  await sleep(1500);
+
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 12; attempt++) {
+    try {
+      // 1. If a Google Drive Picker OOPIF iframe is open, target it FIRST so we don't hit an unrelated
+      //    hidden <input type="file"> on the parent Classroom page.
+      const allTargets = await chrome.debugger.getTargets();
+      const pickerTargets = allTargets.filter(
+        (t) => t.id && !t.attached && /docs\.google\.com\/picker|picker/i.test(t.url ?? '')
+      );
+      for (const pt of pickerTargets) {
+        try {
+          if (await trySetFileOnTarget({ targetId: pt.id }, selector, cleanPath)) {
+            // Wait until Google Drive Picker finishes uploading and closes its iframe (up to 20s)
+            const waitEnd = Date.now() + 20000;
+            while (Date.now() < waitEnd) {
+              await sleep(600);
+              try {
+                const targets = await chrome.debugger.getTargets();
+                if (!targets.some((t) => t.id === pt.id)) break;
+              } catch {
+                break;
+              }
+            }
+            await sleep(1500); // let Classroom render the attachment & flip "Mark as done" -> "Hand in"
+            return;
+          }
+        } catch {
+          /* try next */
         }
-        const found = (await chrome.debugger.sendCommand(target, 'DOM.querySelector', {
-          nodeId: doc.root.nodeId,
-          selector,
-        })) as { nodeId?: number };
-        if (!found?.nodeId) {
-          throw new Error(`File input not found for selector "${selector}".`);
-        }
-        await chrome.debugger.sendCommand(target, 'DOM.setFileInputFiles', {
-          nodeId: found.nodeId,
-          files: [filePath],
-        });
+      }
+
+      // 2. Try main tab (handles Gmail, GChat, Moodle, standard portals, same-origin iframes)
+      if (await trySetFileOnTarget({ tabId }, selector, cleanPath)) {
+        await sleep(1500);
         return;
-      } catch (err) {
-        lastErr = err;
-        const msg = err instanceof Error ? err.message : String(err);
-        if (attempt < 2 && /Could not find node with given id|not found/i.test(msg)) {
-          await sleep(400);
-          continue;
+      }
+
+      // 3. Try any other child iframe targets belonging to this tab
+      const otherChildren = allTargets.filter(
+        (t) => t.id && !t.attached && t.tabId === tabId && !pickerTargets.some((p) => p.id === t.id)
+      );
+      for (const ct of otherChildren) {
+        try {
+          if (await trySetFileOnTarget({ targetId: ct.id }, selector, cleanPath)) {
+            await sleep(2500);
+            return;
+          }
+        } catch {
+          /* try next */
         }
-        throw err;
       }
-    }
-    throw lastErr;
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(`File upload failed: ${msg}`);
-  } finally {
-    if (attached) {
-      try {
-        await chrome.debugger.detach(target);
-      } catch {
-        /* tab may have navigated or closed */
+
+      throw new Error(`File input not found for selector "${selector}".`);
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (attempt < 11 && /Could not find node with given id|not found/i.test(msg)) {
+        await sleep(1000);
+        continue;
       }
+      throw new Error(`File upload failed: ${msg}`);
     }
   }
+  const msg = lastErr instanceof Error ? lastErr.message : String(lastErr);
+  throw new Error(`File upload failed: ${msg}`);
 }
 
 export type MessagingAppId =
@@ -501,7 +620,82 @@ export async function focusTabWindow(tabId: number): Promise<void> {
   }
 }
 
-/** Send REPLAY_STEP to a specific tabId (supports background multitasking + file uploads). */
+/**
+ * Dispatch a real trusted mouse click with cursor movement via chrome.debugger.
+ * Supports both top-level pages (e.g. Google Classroom Wiz menus) and cross-origin OOPIF iframes (e.g. Google Picker).
+ */
+export async function trustedClickViaDebugger(
+  tabId: number,
+  x: number,
+  y: number,
+  frameUrl?: string
+): Promise<void> {
+  if (!chrome.debugger?.attach) {
+    throw new Error('chrome.debugger API unavailable.');
+  }
+
+  let target: chrome.debugger.Debuggee = { tabId };
+  if (frameUrl) {
+    try {
+      const allTargets = await chrome.debugger.getTargets();
+      const match = allTargets.find(
+        (t) => t.id && !t.attached && (t.url === frameUrl || (t.url && frameUrl.startsWith(t.url.split('#')[0])))
+      );
+      if (match?.id) {
+        target = { targetId: match.id };
+      }
+    } catch {
+      /* fall back to tabId */
+    }
+  }
+
+  let attached = false;
+  try {
+    await chrome.debugger.attach(target, '1.3');
+    attached = true;
+
+    // Smooth cursor movement into the target point so iframe/menu hover & focus states activate
+    const startX = Math.max(0, x - 36);
+    const startY = Math.max(0, y - 24);
+    for (let step = 1; step <= 3; step++) {
+      const mx = Math.round(startX + ((x - startX) * step) / 3);
+      const my = Math.round(startY + ((y - startY) * step) / 3);
+      await chrome.debugger.sendCommand(target, 'Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        x: mx,
+        y: my,
+        button: 'none',
+      });
+      await sleep(25);
+    }
+
+    await chrome.debugger.sendCommand(target, 'Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x,
+      y,
+      button: 'left',
+      clickCount: 1,
+    });
+    await sleep(30);
+    await chrome.debugger.sendCommand(target, 'Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x,
+      y,
+      button: 'left',
+      clickCount: 1,
+    });
+  } finally {
+    if (attached) {
+      try {
+        await chrome.debugger.detach(target);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
+/** Send REPLAY_STEP to a specific tabId (supports background multitasking + iframe uploads + trusted clicks). */
 export async function sendStepToTab(
   tabId: number,
   step: WorkflowStep,
@@ -515,91 +709,45 @@ export async function sendStepToTab(
   while (Date.now() < end && !isAborted()) {
     try {
       await waitForTabLoaded(tabId, 8000);
+      if (step.action === 'upload') {
+        const filePath = (step.filePath ?? step.value ?? '').trim();
+        if (!filePath) {
+          return { ok: false, status: 'not_found', error: 'No local file path or link provided for upload step.' };
+        }
+        // Try content script first (for targetText row matching), then fall back directly to
+        // chrome.debugger with `pierce: true` + OOPIF targeting so cross-origin iframes (Google Picker) work.
+        let targetSelector = step.selector || 'input[type="file"]';
+        try {
+          const res = await sendToTab(tabId, {
+            type: 'REPLAY_STEP',
+            payload: { step, confirmed, expectedLabel },
+          });
+          if (res.ok && res.resolvedSelector) targetSelector = res.resolvedSelector;
+        } catch {
+          /* iframe or loading — debugger will pierce directly */
+        }
+        await uploadFileViaDebugger(tabId, targetSelector, filePath);
+        return { ok: true, status: 'executed', matchedText: step.label || 'File uploaded' };
+      }
+
       const res = await sendToTab(tabId, {
         type: 'REPLAY_STEP',
         payload: { step, confirmed, expectedLabel },
       });
-      if (step.action === 'upload' && res.ok) {
-        const filePath = (step.filePath ?? step.value ?? '').trim();
-        if (!filePath) {
-          return { ok: false, status: 'not_found', error: 'No local file path provided for upload step.' };
-        }
-        const targetSelector = res.resolvedSelector || step.selector;
-        await uploadFileViaDebugger(tabId, targetSelector, filePath);
+      if (res.ok && res.clickPoint) {
+        await trustedClickViaDebugger(tabId, res.clickPoint.x, res.clickPoint.y, res.clickPoint.frameUrl);
+        await sleep(600); // let Classroom dropdowns / Picker modal finish opening before next step
       }
       return res;
     } catch (err) {
       lastErr = err instanceof Error ? err.message : String(err);
-      if (step.action === 'upload' && lastErr.startsWith('File upload failed:')) {
+      if (step.action === 'upload' && /No local file path|permission/i.test(lastErr)) {
         return { ok: false, status: 'not_found', error: lastErr };
       }
     }
-    await nextTabEvent(400);
+    await nextTabEvent(500);
   }
   return { ok: false, status: 'not_found', error: lastErr };
-}
-
-/**
- * Open one unfocused background window, read Today's Schedule (Google Calendar),
- * Weather Today (Google), and Assignment Deadlines (Google Classroom), then close it.
- */
-export async function runDailyBriefing(
-  onProgress?: (msg: string, stepIdx?: number) => void
-): Promise<DailyBriefingData> {
-  const win = await chrome.windows.create({
-    url: 'https://www.google.com/search?q=weather',
-    focused: false,
-    width: 1120,
-    height: 820,
-  });
-  const tabId = win?.tabs?.[0]?.id;
-  const winId = win?.id;
-  if (!tabId) throw new Error('Could not open background window for Daily Briefing.');
-
-  const scrapeUrl = async (
-    url: string,
-    source: 'calendar' | 'weather' | 'classroom',
-    label: string,
-    stepIdx: number
-  ): Promise<string[]> => {
-    onProgress?.(`Checking ${label}…`, stepIdx);
-    await chrome.tabs.update(tabId, { url });
-    await nextTabEvent(600);
-    await waitForTabLoaded(tabId, 12000);
-    await sleep(1600); // let SPA / Calendar / Classroom hydrate
-    for (let attempt = 0; attempt < 4; attempt++) {
-      try {
-        const res = await sendToTab(tabId, { type: 'SCRAPE_BRIEFING', payload: { source } });
-        if (res.items.length > 0 || attempt === 3) return res.items;
-      } catch {
-        /* content script still loading */
-      }
-      await sleep(700);
-    }
-    return [];
-  };
-
-  try {
-    const weatherItems = await scrapeUrl('https://www.google.com/search?q=weather', 'weather', 'Weather', 0);
-    const scheduleItems = await scrapeUrl('https://calendar.google.com/calendar/u/0/r/day', 'calendar', "Today's Schedule", 1);
-    const assignedItems = await scrapeUrl('https://classroom.google.com/u/0/a/not-turned-in/all', 'classroom', 'Assignment Deadlines', 2);
-    const missingItems = await scrapeUrl('https://classroom.google.com/u/0/a/missing/all', 'classroom', 'Missing Assignments', 2);
-    const deadlineItems = [
-      ...missingItems.map((m) => `[MISSING] ${m}`),
-      ...assignedItems,
-    ];
-
-    return {
-      schedule: scheduleItems,
-      weather: weatherItems.length ? weatherItems.join('\n') : 'Unavailable (check Google Weather)',
-      deadlines: deadlineItems,
-      capturedAt: Date.now(),
-    };
-  } finally {
-    if (winId !== undefined) {
-      chrome.windows.remove(winId).catch(() => { /* already closed */ });
-    }
-  }
 }
 
 /** Send REPLAY_STEP; only retries when the content script isn't reachable yet (page still loading). */
