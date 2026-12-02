@@ -1,6 +1,6 @@
 import { sendToActiveTab, sendToTab, type ReplayStepResult } from '../../shared/messages';
 import { deleteWorkflowRecipe, saveAllWorkflowRecipes, saveWorkflowRecipe } from '../../shared/storage';
-import type { PageSnapshot, WorkflowRecipe, WorkflowStep } from '../../shared/types';
+import type { DailyBriefingData, PageSnapshot, WorkflowRecipe, WorkflowStep } from '../../shared/types';
 
 export type StepStatus = 'pending' | 'running' | 'awaiting' | 'completed' | 'failed' | 'skipped';
 
@@ -166,6 +166,32 @@ function pageMatchesStep(currentUrl?: string, stepUrl?: string): boolean {
   }
 }
 
+/** Normalized lowercase hostname from URL, or '' if invalid. */
+export function hostnameOf(url?: string): string {
+  if (!url) return '';
+  try {
+    return new URL(url).hostname.replace(/^www\./i, '').toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+/** Resolve the best starting URL for a saved or recorded workflow. */
+export function deriveStartingUrl(
+  workflow?: WorkflowRecipe,
+  recordedStart?: string,
+  firstStepUrl?: string
+): string | undefined {
+  const direct = (recordedStart || workflow?.startUrl || firstStepUrl || '').trim();
+  if (direct) return direct;
+  const pattern = workflow?.urlPattern?.trim() ?? '';
+  const m = pattern.match(/^\*:\/\/([^/*]+)\/?/i);
+  if (m && m[1] && m[1] !== '*') {
+    return `https://${m[1]}/`;
+  }
+  return undefined;
+}
+
 /** Retry chrome.tabs.update briefly if Chrome throws "Tabs cannot be edited right now (user may be dragging a tab)". */
 async function safeUpdateTab(tabId: number, props: chrome.tabs.UpdateProperties): Promise<void> {
   for (let attempt = 0; attempt < 5; attempt++) {
@@ -178,6 +204,148 @@ async function safeUpdateTab(tabId: number, props: chrome.tabs.UpdateProperties)
       await sleep(350);
     }
   }
+}
+
+/**
+ * Wait until `tabId` finishes loading (`status === 'complete'`) on `expectedHost` after opening or
+ * navigating to a starting URL. Avoids resolving prematurely on an unrelated prior page's `complete`.
+ */
+async function waitForTabNavigationComplete(
+  tabId: number,
+  expectedHost: string,
+  isAborted: () => boolean,
+  timeoutMs = 15000
+): Promise<void> {
+  if (isAborted()) return;
+
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    let sawLoading = false;
+
+    const cleanup = () => {
+      if (settled) return;
+      settled = true;
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      clearTimeout(timeoutTimer);
+      clearInterval(pollTimer);
+      resolve();
+    };
+
+    const matchesHost = (url?: string) => !expectedHost || hostnameOf(url) === expectedHost;
+
+    const onUpdated = (
+      updatedId: number,
+      changeInfo: { status?: string },
+      tab: chrome.tabs.Tab
+    ) => {
+      if (updatedId !== tabId) return;
+      if (isAborted()) {
+        cleanup();
+        return;
+      }
+      if (changeInfo.status === 'loading') {
+        sawLoading = true;
+        return;
+      }
+      if (changeInfo.status === 'complete' && (matchesHost(tab?.url) || sawLoading)) {
+        cleanup();
+      }
+    };
+
+    const checkTab = async () => {
+      if (settled) return;
+      if (isAborted()) {
+        cleanup();
+        return;
+      }
+      try {
+        const tab = await chrome.tabs.get(tabId);
+        if (tab?.status === 'loading') {
+          sawLoading = true;
+          return;
+        }
+        if (tab?.status === 'complete' && matchesHost(tab.url)) {
+          cleanup();
+        }
+      } catch {
+        cleanup();
+      }
+    };
+
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    const timeoutTimer = setTimeout(cleanup, timeoutMs);
+    const pollTimer = setInterval(() => {
+      void checkTab();
+    }, 300);
+
+    // Give chrome.tabs.update / tabs.create a brief moment to flip into loading before initial check
+    setTimeout(() => {
+      void checkTab();
+    }, 250);
+  });
+}
+
+/**
+ * Ensure a browser tab is open on `startingUrl` and fully loaded before Step 1 executes.
+ * If the active tab is already on the same hostname, reuses it; otherwise activates a matching
+ * open tab or opens `startingUrl` (replacing a blank tab or creating a new active tab).
+ */
+export async function ensureStartingTab(
+  startingUrl: string,
+  isAborted: () => boolean,
+  onStatus?: (msg: string) => void
+): Promise<number | undefined> {
+  if (!/^https?:\/\//i.test(startingUrl)) {
+    return (await getActiveTab())?.id;
+  }
+
+  const targetHost = hostnameOf(startingUrl);
+  const active = await getActiveTab();
+  const activeHost = hostnameOf(active?.url);
+
+  if (active?.id !== undefined && targetHost && activeHost === targetHost) {
+    if (pageKey(active.url) === pageKey(startingUrl) || pageMatchesStep(active.url, startingUrl)) {
+      await waitForTabLoaded(active.id, 15000);
+      return active.id;
+    }
+    onStatus?.(`Opening ${targetHost}…`);
+    await safeUpdateTab(active.id, { url: startingUrl });
+    await waitForTabNavigationComplete(active.id, targetHost, isAborted, 15000);
+    if (!isAborted()) {
+      await sleep(350);
+    }
+    return active.id;
+  }
+
+  const tabs = await chrome.tabs.query({ currentWindow: true });
+  const exactMatch = tabs.find((t) => t.id !== undefined && pageKey(t.url) === pageKey(startingUrl));
+  if (exactMatch?.id !== undefined) {
+    await safeUpdateTab(exactMatch.id, { active: true });
+    await waitForTabLoaded(exactMatch.id, 15000);
+    return exactMatch.id;
+  }
+
+  const isBlankTab =
+    active?.id !== undefined &&
+    (!active.url || /^(chrome:\/\/newtab|edge:\/\/newtab|about:blank)/i.test(active.url));
+
+  onStatus?.(`Opening ${targetHost || startingUrl}…`);
+  let targetTabId: number | undefined;
+  if (isBlankTab && active?.id !== undefined) {
+    await safeUpdateTab(active.id, { url: startingUrl, active: true });
+    targetTabId = active.id;
+  } else {
+    const created = await chrome.tabs.create({ url: startingUrl, active: true });
+    targetTabId = created.id;
+  }
+
+  if (targetTabId !== undefined && !isAborted()) {
+    await waitForTabNavigationComplete(targetTabId, targetHost, isAborted, 15000);
+    if (!isAborted()) {
+      await sleep(350);
+    }
+  }
+  return targetTabId;
 }
 
 /**
@@ -751,6 +919,69 @@ export async function sendStepToTab(
     await nextTabEvent(500);
   }
   return { ok: false, status: 'not_found', error: lastErr };
+}
+
+/**
+ * Open one unfocused background window, read Today's Schedule (Google Calendar),
+ * Weather Today (Google), and Assignment Deadlines (Google Classroom), then close it.
+ */
+export async function runDailyBriefing(
+  onProgress?: (msg: string, stepIdx?: number) => void
+): Promise<DailyBriefingData> {
+  const win = await chrome.windows.create({
+    url: 'https://www.google.com/search?q=weather',
+    focused: false,
+    width: 1120,
+    height: 820,
+  });
+  const tabId = win?.tabs?.[0]?.id;
+  const winId = win?.id;
+  if (!tabId) throw new Error('Could not open background window for Daily Briefing.');
+
+  const scrapeUrl = async (
+    url: string,
+    source: 'calendar' | 'weather' | 'classroom',
+    label: string,
+    stepIdx: number
+  ): Promise<string[]> => {
+    onProgress?.(`Checking ${label}…`, stepIdx);
+    await chrome.tabs.update(tabId, { url });
+    await nextTabEvent(600);
+    await waitForTabLoaded(tabId, 12000);
+    await sleep(1600); // let SPA / Calendar / Classroom hydrate
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        const res = await sendToTab(tabId, { type: 'SCRAPE_BRIEFING', payload: { source } });
+        if (res.items.length > 0 || attempt === 3) return res.items;
+      } catch {
+        /* content script still loading */
+      }
+      await sleep(700);
+    }
+    return [];
+  };
+
+  try {
+    const weatherItems = await scrapeUrl('https://www.google.com/search?q=weather', 'weather', 'Weather', 0);
+    const scheduleItems = await scrapeUrl('https://calendar.google.com/calendar/u/0/r/day', 'calendar', "Today's Schedule", 1);
+    const assignedItems = await scrapeUrl('https://classroom.google.com/u/0/a/not-turned-in/all', 'classroom', 'Assignment Deadlines', 2);
+    const missingItems = await scrapeUrl('https://classroom.google.com/u/0/a/missing/all', 'classroom', 'Missing Assignments', 2);
+    const deadlineItems = [
+      ...missingItems.map((m) => `[MISSING] ${m}`),
+      ...assignedItems,
+    ];
+
+    return {
+      schedule: scheduleItems,
+      weather: weatherItems.length ? weatherItems.join('\n') : 'Unavailable (check Google Weather)',
+      deadlines: deadlineItems,
+      capturedAt: Date.now(),
+    };
+  } finally {
+    if (winId !== undefined) {
+      chrome.windows.remove(winId).catch(() => { /* already closed */ });
+    }
+  }
 }
 
 /** Send REPLAY_STEP; only retries when the content script isn't reachable yet (page still loading). */

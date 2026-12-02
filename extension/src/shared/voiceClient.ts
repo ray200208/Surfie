@@ -270,3 +270,106 @@ export async function requestElevenLabsStt(
     window.clearTimeout(timer);
   }
 }
+
+export interface FormVoicePolishResult {
+  originalTranscript: string;
+  englishLiteral: string;
+  professional: string;
+  concise: string;
+  detectedLanguage?: string;
+  poweredBy?: string;
+}
+
+export interface FormVoiceSuggestion {
+  original: string;
+  englishLiteral: string;
+  professional: string;
+  concise: string;
+  activeChoice: 'professional' | 'concise';
+}
+
+function localPolishFallback(transcript: string, fieldType: string): FormVoicePolishResult {
+  const cleaned = transcript
+    .replace(/\b(?:um+|uh+|er+|ah+|actually|basically)\b[\s,]*/gi, '')
+    .replace(/\s+/g, ' ')
+    .replace(/^[,\s]+|[,\s]+$/g, '') || transcript.trim();
+
+  const capitalized =
+    fieldType !== 'email' && cleaned.length > 0 && cleaned[0] === cleaned[0].toLowerCase()
+      ? cleaned[0].toUpperCase() + cleaned.slice(1)
+      : cleaned;
+
+  const words = capitalized.split(/\s+/);
+  const concise = words.length > 14 ? words.slice(0, 14).join(' ').replace(/[.,;:]+$/, '') : capitalized;
+  const professional =
+    fieldType === 'textarea' && capitalized && !/[.!?]$/.test(capitalized)
+      ? `${capitalized}.`
+      : capitalized;
+
+  return {
+    originalTranscript: transcript,
+    englishLiteral: capitalized,
+    professional,
+    concise,
+    poweredBy: 'Local Fallback',
+  };
+}
+
+export async function requestFormVoicePolish(params: {
+  transcript: string;
+  sourceLanguage: LanguageCode;
+  fieldLabel: string;
+  fieldType: string;
+}): Promise<FormVoicePolishResult> {
+  const cleaned = params.transcript.trim();
+  if (!cleaned) {
+    return localPolishFallback('', params.fieldType);
+  }
+
+  const baseUrl = await resolveBackendBaseUrl();
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 8000);
+
+  try {
+    const res = await fetch(`${baseUrl}/api/forms/voice-polish`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        transcript: cleaned.slice(0, 1200),
+        source_language: params.sourceLanguage,
+        field_label: (params.fieldLabel || '').slice(0, 160),
+        field_type: (params.fieldType || 'text').slice(0, 40),
+      }),
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      return localPolishFallback(cleaned, params.fieldType);
+    }
+
+    const data = (await res.json()) as {
+      english_literal?: string;
+      professional?: string;
+      concise?: string;
+      detected_language?: string;
+      powered_by?: string;
+    };
+
+    const englishLiteral = (data.english_literal || '').trim() || cleaned;
+    const professional = (data.professional || '').trim() || englishLiteral;
+    const concise = (data.concise || '').trim() || englishLiteral;
+
+    return {
+      originalTranscript: cleaned,
+      englishLiteral,
+      professional,
+      concise,
+      detectedLanguage: data.detected_language,
+      poweredBy: data.powered_by,
+    };
+  } catch {
+    return localPolishFallback(cleaned, params.fieldType);
+  } finally {
+    window.clearTimeout(timer);
+  }
+}

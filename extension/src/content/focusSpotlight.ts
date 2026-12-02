@@ -43,9 +43,9 @@ function showOverlay(elements: Element[], label?: string): void {
     .pp-focus-label {
       position: fixed; max-width: min(320px, calc(100vw - 24px));
       padding: 7px 11px; border-radius: 8px;
-      background: linear-gradient(135deg, #D9433B 0%, #9B2257 100%);
+      background: linear-gradient(135deg, #2563EB 0%, #0EA5E9 100%);
       color: #FFFFFF; font: 600 12px/1.35 Inter, system-ui, sans-serif;
-      box-shadow: 0 8px 20px rgba(30, 27, 75, 0.24);
+      box-shadow: 0 8px 20px rgba(15, 23, 42, 0.22);
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
       pointer-events: none;
     }
@@ -71,14 +71,14 @@ function showOverlay(elements: Element[], label?: string): void {
   svg.appendChild(defs);
 
   const dimmer = createSvgElement('rect');
-  dimmer.setAttribute('fill', 'rgba(30, 27, 75, 0.45)');
+  dimmer.setAttribute('fill', 'rgba(15, 23, 42, 0.42)');
   dimmer.setAttribute('mask', 'url(#pp-focus-cutouts)');
   svg.appendChild(dimmer);
 
   const rings = elements.map(() => createSvgElement('rect'));
   for (const ring of rings) {
     ring.setAttribute('fill', 'none');
-    ring.setAttribute('stroke', '#D9433B');
+    ring.setAttribute('stroke', '#0EA5E9');
     ring.setAttribute('stroke-width', '2');
     ring.setAttribute('rx', '10');
     ring.setAttribute('vector-effect', 'non-scaling-stroke');

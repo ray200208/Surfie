@@ -909,7 +909,7 @@ function highlightSnippetInTab(snippet: string, message: string): boolean {
   const badge = document.createElement('div');
   badge.textContent = message || snippet;
   badge.style.cssText =
-    'position:fixed;top:16px;right:16px;z-index:2147483647;background:#331E6D;color:#fff;padding:8px 14px;border-radius:10px;font:600 12px/1.3 system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,0.22);max-width:340px;';
+    'position:fixed;top:16px;right:16px;z-index:2147483647;background:linear-gradient(135deg,#2563EB,#0EA5E9);color:#fff;padding:8px 14px;border-radius:10px;font:600 12px/1.3 system-ui,sans-serif;box-shadow:0 8px 24px rgba(15,23,42,0.22);max-width:340px;';
   document.body?.appendChild(badge);
   window.setTimeout(() => {
     htmlEl.style.outline = prevOutline;

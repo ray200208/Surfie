@@ -108,13 +108,13 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
     <div
       className={`${
         compact ? 'max-h-[460px]' : 'h-full'
-      } overflow-y-auto rounded-2xl border border-[#E2E8F0] bg-[#F8F9FC] p-4 space-y-4`}
+      } overflow-y-auto rounded-2xl border border-[#E2E8F0] bg-[#F4F7FB] p-4 space-y-4`}
     >
       {/* Top Toolbar: Goal Chips + Zoom Controls */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-          <span className="inline-flex items-center gap-1 rounded-full bg-[#331E6D] px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
-            <Sparkles className="h-3 w-3 text-[#FDE68A]" /> {visibleOptions.length} Options
+          <span className="inline-flex items-center gap-1 rounded-full bg-[#2563EB] px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
+            <Sparkles className="h-3 w-3 text-[#BAE6FD]" /> {visibleOptions.length} Options
           </span>
           {answerChips.map((chip, i) => (
             <span
@@ -135,7 +135,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
           >
             <ZoomOut className="h-3.5 w-3.5" />
           </button>
-          <span className="min-w-[38px] text-center font-bold text-[#1E1B4B]">{zoomPct}%</span>
+          <span className="min-w-[38px] text-center font-bold text-[#0F172A]">{zoomPct}%</span>
           <button
             type="button"
             onClick={() => setZoomPct((z) => Math.min(125, z + 10))}
@@ -148,7 +148,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
             <button
               type="button"
               onClick={() => setZoomPct(100)}
-              className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[10px] text-[#331E6D] hover:bg-[#F3F0FF] cursor-pointer"
+              className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[10px] text-[#2563EB] hover:bg-[#EFF6FF] cursor-pointer"
               title="Reset zoom"
             >
               <RotateCcw className="h-3 w-3" /> Reset
@@ -164,23 +164,23 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
           onClick={() => {
             if (winnerOption) jumpOptionMain(winnerOption, true);
           }}
-          className={`rounded-2xl border-2 border-[#059669]/40 bg-gradient-to-r from-[#331E6D] via-[#271856] to-[#1E1B4B] p-4 text-white shadow-md ${
-            winnerOption ? 'cursor-pointer hover:border-[#6EE7B7]' : ''
+          className={`rounded-2xl border-2 border-[#7DD3FC]/50 bg-gradient-to-r from-[#1E3A8A] via-[#2563EB] to-[#0EA5E9] p-4 text-white shadow-md ${
+            winnerOption ? 'cursor-pointer hover:border-[#BAE6FD]' : ''
           }`}
         >
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0 flex-1 space-y-1.5">
-              <div className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#6EE7B7]">
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#E0F2FE]">
                 <Award className="h-3 w-3" /> Recommended Pick
               </div>
               <div className="text-base font-extrabold leading-snug text-white">
                 {session.recommendation.winnerName}
               </div>
               {session.recommendation.rationale.length > 0 && (
-                <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-purple-100">
+                <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-sky-100">
                   {session.recommendation.rationale.slice(0, 2).map((line, idx) => (
                     <li key={idx} className="flex items-start gap-1.5">
-                      <CheckCircle2 className="h-3.5 w-3.5 text-[#6EE7B7] shrink-0 mt-0.5" />
+                      <CheckCircle2 className="h-3.5 w-3.5 text-[#A7F3D0] shrink-0 mt-0.5" />
                       <span>{line}</span>
                     </li>
                   ))}
@@ -191,14 +191,14 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
             {winnerOption && (
               <div className="flex items-center gap-3 shrink-0">
                 <div className="text-right">
-                  <div className="text-[10px] uppercase tracking-wide text-purple-200">
+                  <div className="text-[10px] uppercase tracking-wide text-sky-100">
                     Base Price
                   </div>
-                  <div className="text-lg font-extrabold text-[#6EE7B7]">
+                  <div className="text-lg font-extrabold text-[#FFFFFF]">
                     {formatMoney(winnerOption.basePrice, winnerOption.currency)}
                     {winnerOption.category === 'service' &&
                       winnerOption.billingCycle === 'monthly' && (
-                        <span className="text-xs font-normal text-purple-200">/mo</span>
+                        <span className="text-xs font-normal text-sky-100">/mo</span>
                       )}
                   </div>
                 </div>
@@ -208,7 +208,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
                     e.stopPropagation();
                     jumpOptionMain(winnerOption, true);
                   }}
-                  className="inline-flex items-center gap-1 rounded-xl bg-[#059669] hover:bg-[#047857] px-3 py-2 text-xs font-bold text-white cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-xl bg-[#059669] hover:bg-[#047857] px-3 py-2 text-xs font-bold text-white cursor-pointer shadow-xs"
                 >
                   Open Winner Page <ArrowUpRight className="h-3.5 w-3.5" />
                 </button>
@@ -254,7 +254,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
                 <div
                   key={option.id}
                   onClick={() => jumpOptionMain(option, isWinner)}
-                  className={`rounded-2xl border bg-white p-4 shadow-xs transition-all cursor-pointer flex flex-col justify-between gap-3 hover:shadow-md hover:border-[#331E6D]/50 ${
+                  className={`rounded-2xl border bg-white p-4 surfie-card transition-all cursor-pointer flex flex-col justify-between gap-3 hover:shadow-md hover:border-[#0EA5E9]/60 ${
                     isWinner
                       ? 'border-[#059669] ring-2 ring-[#059669]/15'
                       : hasConflict
@@ -268,9 +268,9 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
                     {/* Header */}
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="text-sm font-extrabold text-[#1E1B4B] leading-snug line-clamp-2 inline-flex items-start gap-1">
+                        <div className="text-sm font-extrabold text-[#0F172A] leading-snug line-clamp-2 inline-flex items-start gap-1">
                           <span>{option.name}</span>
-                          <ArrowUpRight className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#331E6D]" />
+                          <ArrowUpRight className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#2563EB]" />
                         </div>
                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-[#64748B]">
                           <span>{option.domain}</span>
@@ -281,7 +281,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
                                 <button
                                   type="button"
                                   onClick={(e) => jumpField(e, option, ratingSrc, 'Rating')}
-                                  className="inline-flex items-center gap-0.5 font-sans font-semibold text-[#331E6D] hover:underline cursor-pointer"
+                                  className="inline-flex items-center gap-0.5 font-sans font-semibold text-[#2563EB] hover:underline cursor-pointer"
                                   title={`Source: ${ratingSrc.snippet}`}
                                 >
                                   ★ {option.rating} <ExternalLink className="h-2.5 w-2.5" />
@@ -300,16 +300,16 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
                             isWinner
                               ? 'bg-[#ECFDF5] text-[#059669] border-[#A7F3D0]'
                               : hasConflict
-                                ? 'bg-[#FEF2F2] text-[#DC2626] border-[#FECACA]'
+                                ? 'bg-[#FEE2E2] text-[#DC2626] border-[#FECACA]'
                                 : hasTraps
-                                  ? 'bg-[#FFFBEB] text-[#D97706] border-[#FDE68A]'
-                                  : 'bg-[#F3F0FF] text-[#331E6D] border-[#DDD6FE]'
+                                  ? 'bg-[#FEF3C7] text-[#D97706] border-[#FDE68A]'
+                                  : 'bg-[#EFF6FF] text-[#0284C7] border-[#BFDBFE]'
                           }`}
                         >
                           {option.badge}
                         </span>
                         {option.scanStatus === 'search_only' && (
-                          <span className="rounded-full bg-[#FFFBEB] border border-[#FDE68A] px-1.5 py-0.2 text-[8px] font-bold text-[#D97706]">
+                          <span className="rounded-full bg-[#FEF3C7] border border-[#FDE68A] px-1.5 py-0.2 text-[8px] font-bold text-[#D97706]">
                             Search page only
                           </span>
                         )}
@@ -317,7 +317,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
                     </div>
 
                     {/* Base Price ONLY */}
-                    <div className="rounded-xl bg-[#F8F9FC] border border-[#E2E8F0] px-3 py-2.5 flex items-center justify-between gap-2">
+                    <div className="rounded-xl bg-[#F4F7FB] border border-[#E2E8F0] px-3 py-2.5 flex items-center justify-between gap-2">
                       <span className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
                         {option.category === 'travel' ? 'Base Fare' : 'Base Price'}
                       </span>
@@ -325,7 +325,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
                         <button
                           type="button"
                           onClick={(e) => jumpField(e, option, baseSrc, 'Base price')}
-                          className="inline-flex items-center gap-1 text-base font-extrabold text-[#331E6D] hover:underline cursor-pointer"
+                          className="inline-flex items-center gap-1 text-base font-extrabold text-[#2563EB] hover:underline cursor-pointer"
                           title={`Jump to source: ${baseSrc.snippet}`}
                         >
                           <span>{formatMoney(option.basePrice, option.currency)}</span>
@@ -365,7 +365,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
 
                     {/* Conflicts */}
                     {hasConflict && (
-                      <div className="flex items-center gap-1 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-2 py-1 text-[10px] font-bold text-[#DC2626]">
+                      <div className="flex items-center gap-1 rounded-lg border border-[#FECACA] bg-[#FEE2E2] px-2 py-1 text-[10px] font-bold text-[#DC2626]">
                         <ShieldAlert className="h-3 w-3 shrink-0" />
                         <span className="truncate">{option.dealbreakerFlags![0]}</span>
                       </div>
@@ -382,7 +382,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
                               <button
                                 type="button"
                                 onClick={(e) => jumpField(e, option, specSrc, k)}
-                                className="inline-flex items-center gap-1 font-semibold text-[#331E6D] hover:underline truncate max-w-[180px] cursor-pointer"
+                                className="inline-flex items-center gap-1 font-semibold text-[#2563EB] hover:underline truncate max-w-[180px] cursor-pointer"
                                 title={`Source: ${specSrc.snippet}`}
                               >
                                 <span className="truncate">{v}</span>
@@ -397,7 +397,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
                             <button
                               type="button"
                               onClick={(e) => jumpField(e, option, policySrc, 'Policy')}
-                              className="inline-flex items-center gap-1 font-semibold text-[#331E6D] hover:underline truncate max-w-[180px] cursor-pointer"
+                              className="inline-flex items-center gap-1 font-semibold text-[#2563EB] hover:underline truncate max-w-[180px] cursor-pointer"
                               title={`Source: ${policySrc.snippet}`}
                             >
                               <span className="truncate">{option.contractOrPolicy}</span>
@@ -418,7 +418,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
                         }}
                         className={`w-full flex items-center justify-between gap-1.5 rounded-lg border px-2.5 py-1.5 text-[10px] font-bold transition-all cursor-pointer ${
                           option.addonEnabled
-                            ? 'border-[#FDE68A] bg-[#FFFBEB] text-[#D97706] hover:bg-[#FEF3C7]'
+                            ? 'border-[#FDE68A] bg-[#FEF3C7] text-[#D97706] hover:bg-[#FDE68A]/70'
                             : 'border-[#A7F3D0] bg-[#ECFDF5] text-[#059669] hover:bg-[#D1FAE5]'
                         }`}
                       >
@@ -436,7 +436,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
                     )}
 
                     {/* Bottom Possible Extra Costs */}
-                    <div className="rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] px-2.5 py-2 space-y-1 text-[10px]">
+                    <div className="rounded-xl border border-[#E2E8F0] bg-[#F4F7FB] px-2.5 py-2 space-y-1 text-[10px]">
                       <div className="font-bold uppercase tracking-wider text-[#64748B]">
                         Possible extra costs
                       </div>
@@ -479,7 +479,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
                           e.stopPropagation();
                           onSelectOption(option);
                         }}
-                        className="font-bold text-[#331E6D] hover:underline cursor-pointer"
+                        className="font-bold text-[#2563EB] hover:underline cursor-pointer"
                       >
                         Details &amp; Reasons →
                       </button>

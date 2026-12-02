@@ -22,6 +22,8 @@ from schemas import (
     DiscoverResponse,
     FormClassifyRequest,
     FormClassifyResponse,
+    FormVoicePolishRequest,
+    FormVoicePolishResponse,
     NavigateRequest,
     NavigateResponse,
     NormalizedOption,
@@ -167,6 +169,25 @@ def map_forms(req: FormClassifyRequest) -> FormClassifyResponse:
 @app.post("/api/forms/classify", response_model=FormClassifyResponse)
 def classify_forms(req: FormClassifyRequest) -> FormClassifyResponse:
     return _run_form_mapping(req, "/api/forms/classify")
+
+
+@app.post("/api/forms/voice-polish", response_model=FormVoicePolishResponse)
+def polish_form_voice(req: FormVoicePolishRequest) -> FormVoicePolishResponse:
+    if not gemini_service.is_gemini_configured():
+        return gemini_service.fallback_polish_form_voice_answer(req)
+    started = time.perf_counter()
+    try:
+        res = gemini_service.polish_form_voice_answer(req)
+        elapsed = time.perf_counter() - started
+        print(
+            f"[Surfie] /api/forms/voice-polish ok in {elapsed:.2f}s (model={res.powered_by})",
+            flush=True,
+        )
+        return res
+    except Exception as exc:
+        elapsed = time.perf_counter() - started
+        print(f"[Surfie] /api/forms/voice-polish fallback in {elapsed:.2f}s: {exc}", flush=True)
+        return gemini_service.fallback_polish_form_voice_answer(req)
 
 
 @app.post("/api/parking/categorize", response_model=ParkingCategorizeResponse)

@@ -15,9 +15,9 @@ const SOURCE_LABELS: Record<FocusFieldSource, string> = {
 const SOURCE_STYLES: Record<FocusFieldSource, string> = {
   vault: 'border-[#A7F3D0] bg-[#ECFDF5] text-[#059669]',
   saved: 'border-[#A7F3D0] bg-[#ECFDF5] text-[#059669]',
-  voice: 'border-[#DDD6FE] bg-[#F3F0FF] text-[#331E6D]',
-  inferred: 'border-[#FDE68A] bg-[#FFFBEB] text-[#D97706]',
-  user: 'border-[#E2E8F0] bg-[#F8F9FC] text-[#475569]',
+  voice: 'border-[#BFDBFE] bg-[#EFF6FF] text-[#0284C7]',
+  inferred: 'border-[#FDE68A] bg-[#FEF3C7] text-[#D97706]',
+  user: 'border-[#E2E8F0] bg-[#F4F7FB] text-[#475569]',
 };
 
 export default function SourceBadge({ source }: SourceBadgeProps) {

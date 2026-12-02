@@ -264,24 +264,24 @@ export const FullWhiteboardPage: React.FC = () => {
 
   if (!session) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#F8F9FC] text-sm font-semibold text-[#475569]">
-        Loading PandaPilot Visual Whiteboard...
+      <div className="min-h-screen flex items-center justify-center bg-[#F4F7FB] text-sm font-semibold text-[#475569]">
+        Loading Surfie Visual Whiteboard...
       </div>
     );
   }
 
   return (
-    <div className="h-screen flex flex-col bg-[#F8F9FC] text-[#1E1B4B] overflow-hidden relative">
+    <div className="h-screen flex flex-col bg-[#F4F7FB] text-[#0F172A] overflow-hidden relative">
       {/* Top Bar */}
       <header className="bg-white border-b border-[#E2E8F0] px-5 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <PandaEmblem size={28} />
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <h1 className="text-sm font-extrabold tracking-tight text-[#1E1B4B] truncate">
+              <h1 className="text-sm font-extrabold tracking-tight text-[#0F172A] truncate">
                 {session.normalizedGoal || session.prompt}
               </h1>
-              <span className="rounded-full bg-[#F3F0FF] px-2.5 py-0.5 text-[10px] font-bold uppercase text-[#331E6D]">
+              <span className="rounded-full bg-[#EFF6FF] border border-[#BFDBFE] px-2.5 py-0.5 text-[10px] font-bold uppercase text-[#0284C7]">
                 {session.category}
               </span>
             </div>
@@ -304,7 +304,7 @@ export const FullWhiteboardPage: React.FC = () => {
                   title={p.id === 'balanced' ? session.dynamicWeights?.reason : undefined}
                   onClick={() => void handlePriorityChange(p.id)}
                   className={`rounded-lg px-2.5 py-1 cursor-pointer ${
-                    active ? 'bg-white text-[#331E6D] shadow-xs font-bold' : 'text-[#64748B]'
+                    active ? 'bg-white text-[#2563EB] shadow-xs font-bold' : 'text-[#64748B]'
                   }`}
                 >
                   {label}
@@ -318,7 +318,7 @@ export const FullWhiteboardPage: React.FC = () => {
               type="button"
               onClick={() => setViewMode('canvas')}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 cursor-pointer ${
-                viewMode === 'canvas' ? 'bg-white text-[#331E6D] shadow-xs font-bold' : 'text-[#64748B]'
+                viewMode === 'canvas' ? 'bg-white text-[#2563EB] shadow-xs font-bold' : 'text-[#64748B]'
               }`}
             >
               <Network className="h-3.5 w-3.5" /> Whiteboard
@@ -327,7 +327,7 @@ export const FullWhiteboardPage: React.FC = () => {
               type="button"
               onClick={() => setViewMode('matrix')}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 cursor-pointer ${
-                viewMode === 'matrix' ? 'bg-white text-[#331E6D] shadow-xs font-bold' : 'text-[#64748B]'
+                viewMode === 'matrix' ? 'bg-white text-[#2563EB] shadow-xs font-bold' : 'text-[#64748B]'
               }`}
             >
               <LayoutGrid className="h-3.5 w-3.5" /> Table
@@ -339,8 +339,8 @@ export const FullWhiteboardPage: React.FC = () => {
             onClick={() => setActivityOpen((v) => !v)}
             className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold cursor-pointer ${
               activityCount > 0
-                ? 'border-[#FDE68A] bg-[#FFFBEB] text-[#D97706] hover:bg-[#FEF3C7]'
-                : 'border-[#E2E8F0] bg-white text-[#475569] hover:bg-[#F8F9FC]'
+                ? 'border-[#FDE68A] bg-[#FEF3C7] text-[#D97706] hover:bg-[#FDE68A]/70'
+                : 'border-[#E2E8F0] bg-white text-[#475569] hover:bg-[#F4F7FB]'
             }`}
           >
             <Activity className="h-3.5 w-3.5" /> Agent activity ({activityCount})
@@ -350,7 +350,7 @@ export const FullWhiteboardPage: React.FC = () => {
             <button
               type="button"
               onClick={() => void handleCloseTabs()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3 py-1.5 text-xs font-bold text-[#DC2626] hover:bg-[#FEE2E2] cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#FECACA] bg-[#FEE2E2] px-3 py-1.5 text-xs font-bold text-[#DC2626] hover:bg-[#FECACA] cursor-pointer"
             >
               <Trash2 className="h-3.5 w-3.5" /> Close {session.openedTabIds.length} Tabs
             </button>
@@ -359,7 +359,7 @@ export const FullWhiteboardPage: React.FC = () => {
       </header>
 
       {statusNote && (
-        <div className="mx-4 mt-2 flex items-center justify-between rounded-xl border border-[#DDD6FE] bg-[#F3F0FF] px-3.5 py-1.5 text-xs font-semibold text-[#331E6D] shrink-0">
+        <div className="mx-4 mt-2 flex items-center justify-between rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-3.5 py-1.5 text-xs font-semibold text-[#0284C7] shrink-0">
           <span className="truncate">{statusNote}</span>
           <button type="button" onClick={() => setStatusNote(null)} className="cursor-pointer ml-2">
             <X className="h-3.5 w-3.5" />
@@ -423,14 +423,14 @@ export const FullWhiteboardPage: React.FC = () => {
                           targetSrc?.snippet || opt.name
                         );
                       }}
-                      className={`cursor-pointer hover:bg-[#F8F9FC] ${
-                        isWinner ? 'bg-[#ECFDF5]/40' : hasConflict ? 'bg-[#FEF2F2]/40' : ''
+                      className={`cursor-pointer hover:bg-[#F4F7FB] ${
+                        isWinner ? 'bg-[#ECFDF5]/40' : hasConflict ? 'bg-[#FEE2E2]/40' : ''
                       }`}
                     >
                       <td className="py-3 pr-4">
-                        <div className="inline-flex items-center gap-1 font-extrabold text-[#1E1B4B] hover:text-[#331E6D]">
+                        <div className="inline-flex items-center gap-1 font-extrabold text-[#0F172A] hover:text-[#2563EB]">
                           <span>{opt.name}</span>
-                          <ArrowUpRight className="h-3 w-3 shrink-0 text-[#331E6D]" />
+                          <ArrowUpRight className="h-3 w-3 shrink-0 text-[#2563EB]" />
                         </div>
                         <div className="flex items-center gap-1.5 mt-0.5">
                           <span className="font-mono text-[10px] text-[#64748B]">{opt.domain}</span>
@@ -440,7 +440,7 @@ export const FullWhiteboardPage: React.FC = () => {
                             </span>
                           )}
                           {opt.scanStatus === 'search_only' && (
-                            <span className="rounded-full bg-[#FFFBEB] border border-[#FDE68A] px-1.5 py-0.2 text-[9px] font-bold text-[#D97706]">
+                            <span className="rounded-full bg-[#FEF3C7] border border-[#FDE68A] px-1.5 py-0.2 text-[9px] font-bold text-[#D97706]">
                               Search page
                             </span>
                           )}
@@ -483,7 +483,7 @@ export const FullWhiteboardPage: React.FC = () => {
                               e.stopPropagation();
                               handleJumpSource(opt, baseSrc, 'Base price');
                             }}
-                            className="inline-flex items-center gap-1 font-extrabold text-[#331E6D] hover:underline cursor-pointer"
+                            className="inline-flex items-center gap-1 font-extrabold text-[#2563EB] hover:underline cursor-pointer"
                             title={`Source: ${baseSrc.snippet}`}
                           >
                             <span>{formatMoney(opt.basePrice, opt.currency)}</span>
@@ -541,7 +541,7 @@ export const FullWhiteboardPage: React.FC = () => {
                                 e.stopPropagation();
                                 handleJumpSource(opt, ratingSrc, 'Rating');
                               }}
-                              className="inline-flex items-center gap-1 text-[#331E6D] font-semibold hover:underline cursor-pointer"
+                              className="inline-flex items-center gap-1 text-[#2563EB] font-semibold hover:underline cursor-pointer"
                               title={`Source: ${ratingSrc.snippet}`}
                             >
                               <span>{opt.rating}</span>
@@ -567,7 +567,7 @@ export const FullWhiteboardPage: React.FC = () => {
                                   e.stopPropagation();
                                   handleJumpSource(opt, specSrc, key);
                                 }}
-                                className="inline-flex items-center gap-1 text-[#331E6D] font-semibold hover:underline cursor-pointer text-left"
+                                className="inline-flex items-center gap-1 text-[#2563EB] font-semibold hover:underline cursor-pointer text-left"
                                 title={`Source: ${specSrc.snippet}`}
                               >
                                 <span>{val}</span>
@@ -588,7 +588,7 @@ export const FullWhiteboardPage: React.FC = () => {
                               e.stopPropagation();
                               handleJumpSource(opt, policySrc, 'Policy');
                             }}
-                            className="inline-flex items-center gap-1 text-[#331E6D] font-semibold hover:underline cursor-pointer text-left"
+                            className="inline-flex items-center gap-1 text-[#2563EB] font-semibold hover:underline cursor-pointer text-left"
                             title={`Source: ${policySrc.snippet}`}
                           >
                             <span>{opt.contractOrPolicy}</span>
@@ -606,7 +606,7 @@ export const FullWhiteboardPage: React.FC = () => {
                             e.stopPropagation();
                             setDrawerOptionId(opt.id);
                           }}
-                          className="rounded-lg border border-[#E2E8F0] bg-[#F8F9FC] px-2.5 py-1 text-[11px] font-bold text-[#331E6D] hover:bg-[#F3F0FF] cursor-pointer"
+                          className="rounded-lg border border-[#E2E8F0] bg-[#F4F7FB] px-2.5 py-1 text-[11px] font-bold text-[#2563EB] hover:bg-[#EFF6FF] cursor-pointer"
                         >
                           Details
                         </button>
@@ -625,10 +625,10 @@ export const FullWhiteboardPage: React.FC = () => {
         <aside className="fixed top-14 right-4 bottom-4 w-[380px] max-w-[92vw] z-40 rounded-2xl border border-[#E2E8F0] bg-white p-4 shadow-xl overflow-y-auto space-y-4">
           <div className="flex items-start justify-between gap-2 border-b border-[#E2E8F0] pb-3">
             <div className="min-w-0">
-              <span className="rounded-full bg-[#F3F0FF] px-2.5 py-0.5 text-[10px] font-bold text-[#331E6D]">
+              <span className="rounded-full bg-[#EFF6FF] border border-[#BFDBFE] px-2.5 py-0.5 text-[10px] font-bold text-[#0284C7]">
                 {selectedOption.badge}
               </span>
-              <h2 className="mt-1.5 text-sm font-extrabold text-[#1E1B4B]">
+              <h2 className="mt-1.5 text-sm font-extrabold text-[#0F172A]">
                 {selectedOption.name}
               </h2>
               <p className="font-mono text-xs text-[#64748B] truncate">{selectedOption.domain}</p>
@@ -649,14 +649,14 @@ export const FullWhiteboardPage: React.FC = () => {
                       selectedOption.name
                   )
                 }
-                className="inline-flex items-center gap-1 rounded-xl bg-[#331E6D] px-2.5 py-1.5 text-xs font-bold text-white cursor-pointer"
+                className="pp-cta-gradient inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-bold text-white cursor-pointer"
               >
                 Open Page <ExternalLink className="h-3.5 w-3.5" />
               </button>
               <button
                 type="button"
                 onClick={() => setDrawerOptionId(null)}
-                className="rounded-lg p-1 text-[#64748B] hover:bg-[#F8F9FC] cursor-pointer"
+                className="rounded-lg p-1 text-[#64748B] hover:bg-[#F4F7FB] cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -664,9 +664,9 @@ export const FullWhiteboardPage: React.FC = () => {
           </div>
 
           {/* Sourced Base Price + Possible Extra Costs */}
-          <div className="rounded-xl bg-[#F8F9FC] border border-[#E2E8F0] p-3 space-y-2 text-xs">
+          <div className="rounded-xl bg-[#F4F7FB] border border-[#E2E8F0] p-3 space-y-2 text-xs">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-bold text-[#1E1B4B]">Base Price</span>
+              <span className="font-bold text-[#0F172A]">Base Price</span>
               {selectedOption.sources?.basePrice &&
               selectedOption.sources.basePrice.method !== 'ai-unverified' ? (
                 <button
@@ -678,7 +678,7 @@ export const FullWhiteboardPage: React.FC = () => {
                       'Base price'
                     )
                   }
-                  className="inline-flex items-center gap-1 font-extrabold text-sm text-[#331E6D] hover:underline cursor-pointer"
+                  className="inline-flex items-center gap-1 font-extrabold text-sm text-[#2563EB] hover:underline cursor-pointer"
                 >
                   <span>{formatMoney(selectedOption.basePrice, selectedOption.currency)}</span>
                   <ExternalLink className="h-3 w-3" />
@@ -722,7 +722,7 @@ export const FullWhiteboardPage: React.FC = () => {
           {/* Qualitative Metric Tiers + Reasons */}
           {selectedOption.scores && (
             <div className="space-y-1.5 text-xs">
-              <div className="font-bold text-[#1E1B4B]">Why It Ranked Here</div>
+              <div className="font-bold text-[#0F172A]">Why It Ranked Here</div>
               {(
                 [
                   ['Value', selectedOption.scores.value, selectedOption.scoreReasons?.value],
@@ -735,7 +735,7 @@ export const FullWhiteboardPage: React.FC = () => {
                 return (
                   <div
                     key={lbl}
-                    className="flex items-start justify-between gap-2 rounded-lg bg-[#F8F9FC] px-2.5 py-1.5"
+                    className="flex items-start justify-between gap-2 rounded-lg bg-[#F4F7FB] px-2.5 py-1.5"
                   >
                     <span
                       className={`rounded-full border px-2 py-0.5 text-[10px] font-bold shrink-0 ${TIER_PILL_STYLE[tier]}`}
@@ -751,9 +751,9 @@ export const FullWhiteboardPage: React.FC = () => {
 
           {/* Sourced Specifications */}
           <div className="space-y-1.5 text-xs">
-            <div className="font-bold text-[#1E1B4B]">Verified Specifications</div>
+            <div className="font-bold text-[#0F172A]">Verified Specifications</div>
             {Object.entries(selectedOption.specs).filter(([, v]) => Boolean(v)).length === 0 ? (
-              <div className="rounded-lg bg-[#F8F9FC] px-2.5 py-2 text-[#94A3B8]">
+              <div className="rounded-lg bg-[#F4F7FB] px-2.5 py-2 text-[#94A3B8]">
                 No verified specifications extracted from page text.
               </div>
             ) : (
@@ -764,14 +764,14 @@ export const FullWhiteboardPage: React.FC = () => {
                   return (
                     <div
                       key={k}
-                      className="flex items-center justify-between gap-2 rounded-lg bg-[#F8F9FC] px-2.5 py-1.5"
+                      className="flex items-center justify-between gap-2 rounded-lg bg-[#F4F7FB] px-2.5 py-1.5"
                     >
                       <span className="text-[#64748B]">{k}</span>
                       {specSrc ? (
                         <button
                           type="button"
                           onClick={() => handleJumpSource(selectedOption, specSrc, k)}
-                          className="inline-flex items-center gap-1 font-semibold text-[#331E6D] hover:underline cursor-pointer text-right"
+                          className="inline-flex items-center gap-1 font-semibold text-[#2563EB] hover:underline cursor-pointer text-right"
                           title={`Source: ${specSrc.snippet}`}
                         >
                           <span>{v}</span>
@@ -790,16 +790,16 @@ export const FullWhiteboardPage: React.FC = () => {
             <div className="rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] p-2.5 space-y-1">
               <div className="font-bold text-[#059669]">Pros</div>
               {selectedOption.pros.map((p, i) => (
-                <div key={i} className="flex items-start gap-1 text-[#1E1B4B]">
+                <div key={i} className="flex items-start gap-1 text-[#0F172A]">
                   <CheckCircle2 className="h-3 w-3 text-[#059669] shrink-0 mt-0.5" />
                   <span>{p}</span>
                 </div>
               ))}
             </div>
-            <div className="rounded-xl bg-[#FFFBEB] border border-[#FDE68A] p-2.5 space-y-1">
+            <div className="rounded-xl bg-[#FEF3C7] border border-[#FDE68A] p-2.5 space-y-1">
               <div className="font-bold text-[#D97706]">Watch-outs</div>
               {selectedOption.cons.map((c, i) => (
-                <div key={i} className="flex items-start gap-1 text-[#1E1B4B]">
+                <div key={i} className="flex items-start gap-1 text-[#0F172A]">
                   <AlertTriangle className="h-3 w-3 text-[#D97706] shrink-0 mt-0.5" />
                   <span>{c}</span>
                 </div>
@@ -813,14 +813,14 @@ export const FullWhiteboardPage: React.FC = () => {
       {activityOpen && (
         <aside className="fixed top-14 left-4 bottom-4 w-[380px] max-w-[92vw] z-40 rounded-2xl border border-[#E2E8F0] bg-white p-4 shadow-xl overflow-y-auto space-y-4">
           <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-2.5">
-            <div className="flex items-center gap-1.5 text-sm font-extrabold text-[#1E1B4B]">
-              <Activity className="h-4 w-4 text-[#331E6D]" />
+            <div className="flex items-center gap-1.5 text-sm font-extrabold text-[#0F172A]">
+              <Activity className="h-4 w-4 text-[#2563EB]" />
               Agent Activity ({activityCount})
             </div>
             <button
               type="button"
               onClick={() => setActivityOpen(false)}
-              className="rounded-lg p-1 text-[#64748B] hover:bg-[#F8F9FC] cursor-pointer"
+              className="rounded-lg p-1 text-[#64748B] hover:bg-[#F4F7FB] cursor-pointer"
             >
               <X className="h-4 w-4" />
             </button>
@@ -829,17 +829,17 @@ export const FullWhiteboardPage: React.FC = () => {
           <div className="space-y-2 text-xs">
             <div className="font-bold text-[#475569]">Skipped / Popup-Blocked Sites</div>
             {(session.skipped?.length ?? 0) === 0 ? (
-              <div className="rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] p-3 text-[#64748B]">
+              <div className="rounded-xl border border-[#E2E8F0] bg-[#F4F7FB] p-3 text-[#64748B]">
                 All scanned sites loaded cleanly with no popup blocks.
               </div>
             ) : (
               session.skipped!.map((item, idx) => (
                 <div
                   key={`${item.domain}-${idx}`}
-                  className="rounded-xl border border-[#FDE68A] bg-[#FFFBEB] p-3 space-y-2"
+                  className="rounded-xl border border-[#FDE68A] bg-[#FEF3C7] p-3 space-y-2"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-[#1E1B4B]">{item.domain}</span>
+                    <span className="font-bold text-[#0F172A]">{item.domain}</span>
                     <span className="text-[10px] font-semibold text-[#D97706]">{item.reason}</span>
                   </div>
                   <div className="flex items-center gap-2">
@@ -848,7 +848,7 @@ export const FullWhiteboardPage: React.FC = () => {
                       onClick={() =>
                         void jumpAndHighlightTab(item.tabId, item.url, '', item.domain, 'warning')
                       }
-                      className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] font-bold text-[#331E6D] cursor-pointer"
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] font-bold text-[#2563EB] cursor-pointer"
                     >
                       Open tab <ExternalLink className="h-3 w-3" />
                     </button>
@@ -856,7 +856,7 @@ export const FullWhiteboardPage: React.FC = () => {
                       type="button"
                       disabled={rescanningUrl === item.url}
                       onClick={() => void handleRescanSkipped(idx)}
-                      className="inline-flex items-center gap-1 rounded-lg bg-[#331E6D] px-2.5 py-1 text-[11px] font-bold text-white disabled:opacity-50 cursor-pointer"
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#2563EB] px-2.5 py-1 text-[11px] font-bold text-white disabled:opacity-50 cursor-pointer"
                     >
                       <RefreshCw
                         className={`h-3 w-3 ${rescanningUrl === item.url ? 'animate-spin' : ''}`}
@@ -870,15 +870,15 @@ export const FullWhiteboardPage: React.FC = () => {
           </div>
 
           {session.quarantinedInjections.length > 0 && (
-            <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] p-3 space-y-2 text-xs">
+            <div className="rounded-xl border border-[#FECACA] bg-[#FEE2E2] p-3 space-y-2 text-xs">
               <div className="flex items-center gap-1.5 font-bold text-[#DC2626]">
                 <ShieldAlert className="h-4 w-4" />
                 Quarantined Prompt Injections ({session.quarantinedInjections.length})
               </div>
               {session.quarantinedInjections.map((inj) => (
                 <div key={inj.id} className="rounded-lg bg-white border border-[#FECACA] p-2">
-                  <div className="font-mono text-[10px] text-[#991B1B]">&quot;{inj.snippet}&quot;</div>
-                  <div className="mt-1 text-[10px] text-[#7F1D1D]">{inj.reason}</div>
+                  <div className="font-mono text-[10px] text-[#DC2626]">&quot;{inj.snippet}&quot;</div>
+                  <div className="mt-1 text-[10px] text-[#DC2626]">{inj.reason}</div>
                 </div>
               ))}
             </div>
