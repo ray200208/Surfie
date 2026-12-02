@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Sparkles, Eraser, CheckCircle2, AlertTriangle, Globe } from 'lucide-react';
 import { sendToActiveTab } from '../../shared/messages';
+import { safeHostFromUrl, track } from '../../shared/telemetry';
 import type { ExecutionLayer, LanguageCode, PageContext } from '../../shared/types';
 import { LANGUAGE_META } from '../../shared/voiceClient';
 import { ReadAloudButton } from '../../sidepanel/ReadAloudButton';
@@ -39,36 +40,48 @@ export const DiscoveryPanel: React.FC<DiscoveryPanelProps> = ({
     onLayerChange('LAYER_A_STRUCTURED');
 
     try {
-      const ctx = await sendToActiveTab({ type: 'PING_PAGE' });
-      setPageContext(ctx);
+      await track(
+        'Lens Toggle',
+        async () => {
+          const ctx = await sendToActiveTab({ type: 'PING_PAGE' });
+          setPageContext(ctx);
 
-      const defaultLabel =
-        language === 'TA'
-          ? 'Surfie வழிகாட்டி: இங்கே கவனிக்கவும்!'
-          : language === 'HI'
-            ? 'Surfie गाइड: यहाँ क्लिक करें!'
-            : language === 'TE'
-              ? 'Surfie గైడ్: ఇక్కడ గమనించండి!'
-              : 'Surfie Spotlight: Key action on this page';
+          const defaultLabel =
+            language === 'TA'
+              ? 'Surfie வழிகாட்டி: இங்கே கவனிக்கவும்!'
+              : language === 'HI'
+                ? 'Surfie गाइड: यहाँ क्लिक करें!'
+                : language === 'TE'
+                  ? 'Surfie గైడ్: ఇక్కడ గమనించండి!'
+                  : 'Surfie Spotlight: Key action on this page';
 
-      const spotlightLabel = targetNote.trim()
-        ? `${defaultLabel} — ${targetNote.trim().slice(0, 48)}`
-        : defaultLabel;
+          const spotlightLabel = targetNote.trim()
+            ? `${defaultLabel} — ${targetNote.trim().slice(0, 48)}`
+            : defaultLabel;
 
-      const hl = await sendToActiveTab({
-        type: 'HIGHLIGHT_ELEMENT',
-        payload: {
-          selector: 'h1, button, a[href]',
-          message: spotlightLabel,
-          variant: 'spotlight',
+          const hl = await sendToActiveTab({
+            type: 'HIGHLIGHT_ELEMENT',
+            payload: {
+              selector: 'h1, button, a[href]',
+              message: spotlightLabel,
+              variant: 'spotlight',
+            },
+          });
+
+          if (!hl.ok) {
+            throw new Error(hl.error ?? 'Could not find a visible heading or button to spotlight.');
+          }
+          setStatusMessage(`Highlighted "${hl.matchedSelector}" on ${ctx.title || 'this page'}.`);
+          return { ctx, matchedSelector: hl.matchedSelector };
         },
-      });
-
-      if (hl.ok) {
-        setStatusMessage(`Highlighted "${hl.matchedSelector}" on ${ctx.title || 'this page'}.`);
-      } else {
-        setErrorMessage(hl.error ?? 'Could not find a visible heading or button to spotlight.');
-      }
+        {
+          meta: { engine: 'Local DOM' },
+          onSuccessMeta: ({ ctx, matchedSelector }) => ({
+            domain: safeHostFromUrl(ctx.url),
+            detail: matchedSelector ? `Spotlighted ${matchedSelector}` : 'Spotlight active',
+          }),
+        }
+      );
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Unable to reach active tab.');
     } finally {

@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import type { ExecutionLayer, LanguageCode } from '../../shared/types';
+import { track } from '../../shared/telemetry';
 import { LANGUAGE_META } from '../../shared/voiceClient';
 import { ReadAloudButton } from '../../sidepanel/ReadAloudButton';
 import { VoiceInputButton } from '../../sidepanel/VoiceInputButton';
@@ -355,32 +356,62 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
         : 'Running deterministic true-cost & dark-pattern engine...'
     );
 
-    const analyzed =
-      extractions.length > 0
-        ? await requestAnalyze(
+    let analyzed: Awaited<ReturnType<typeof requestAnalyze>>;
+    try {
+      analyzed = await track(
+        'Comparison View',
+        async () => {
+          if (extractions.length === 0) {
+            throw new Error(
+              skipped[0]?.reason || 'All scanned sites were blocked by popups or unsupported pages.'
+            );
+          }
+          return requestAnalyze(
             goalPrompt,
             targetCategory,
             userAnswers,
             extractions,
             backendUrl,
             dynamicWeights
-          )
-        : {
-            normalizedGoal: normalizedGoal || goalPrompt,
-            options: [],
-            recommendation: {
-              winnerId: '',
-              runnerUpId: null,
-              winnerName: 'No Options',
-              headline: 'All scanned sites were blocked by popups',
-              rationale: ['Open Agent activity to dismiss popups and rescan.'],
-              savingsSummary: 'Check Agent activity',
-            },
-            priorityUsed: normalizePriority(undefined),
-            criteriaKeys: [],
-            poweredBy: 'Local Deterministic Engine',
-            executionLayer: 'LAYER_C_DOM' as const,
-          };
+          );
+        },
+        {
+          meta: {
+            domain:
+              extractions.length === 1
+                ? extractions[0].domain
+                : `${extractions.length || skipped.length} tabs`,
+          },
+          onSuccessMeta: (res) => ({
+            engine: /gemini/i.test(res.poweredBy) ? 'Gemini Flash' : 'Local Engine',
+            detail: `${res.options.length} options compared${
+              res.recommendation.winnerName ? ` · top: ${res.recommendation.winnerName.slice(0, 24)}` : ''
+            }`,
+          }),
+          onErrorMeta: () => ({
+            engine: 'Local DOM',
+            detail: `${skipped.length} tab${skipped.length === 1 ? '' : 's'} blocked or failed`,
+          }),
+        }
+      );
+    } catch {
+      analyzed = {
+        normalizedGoal: normalizedGoal || goalPrompt,
+        options: [],
+        recommendation: {
+          winnerId: '',
+          runnerUpId: null,
+          winnerName: 'No Options',
+          headline: 'All scanned sites were blocked by popups',
+          rationale: ['Open Agent activity to dismiss popups and rescan.'],
+          savingsSummary: 'Check Agent activity',
+        },
+        priorityUsed: normalizePriority(undefined),
+        criteriaKeys: [],
+        poweredBy: 'Local Deterministic Engine',
+        executionLayer: 'LAYER_C_DOM' as const,
+      };
+    }
     if ('fallbackReason' in analyzed && analyzed.fallbackReason) {
       setFallbackNotice(analyzed.fallbackReason);
     } else {
@@ -506,19 +537,31 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
 
   const handlePriorityChange = async (nextPriority: ComparePriority) => {
     if (!session) return;
-    const { options, recommendation, priorityUsed } = computeRecommendedDecision(
-      session.options,
-      session.answers,
-      nextPriority,
-      session.dynamicWeights
+    await track(
+      'True-Cost Calculator',
+      async () => {
+        const { options, recommendation, priorityUsed } = computeRecommendedDecision(
+          session.options,
+          session.answers,
+          nextPriority,
+          session.dynamicWeights
+        );
+        await persistSession({
+          ...session,
+          options,
+          recommendation,
+          priority: priorityUsed,
+          updatedAt: new Date().toISOString(),
+        });
+      },
+      {
+        meta: {
+          engine: 'Local Engine',
+          domain: `${session.options.length} options`,
+          detail: `Re-ranked by ${nextPriority.replace('_', ' ')}`,
+        },
+      }
     );
-    await persistSession({
-      ...session,
-      options,
-      recommendation,
-      priority: priorityUsed,
-      updatedAt: new Date().toISOString(),
-    });
   };
 
   const handleOpenHistoryItem = async (item: CompareSessionState) => {
