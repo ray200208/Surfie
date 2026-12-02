@@ -57,18 +57,22 @@ python scripts/brownie/install_hooks.py
 ## Recent Progress (Live Commit Changelog)
 
 ### New Features (`whack`)
+- `b3697c1` add forms map, parking categorize, and Kannada voice backend routes
+- `dc6466c` iframe navigation, trusted debugger clicks, file upload, and parameterized assignment replay
 - `1947d1e` add smart page navigation and crawl service for automated discovery
-- `2cb378d` add conventional commit prefix mapping to readme generator
+- `e615e8b` Google Classroom iframe upload, trustedClickViaDebugger, and quick-upload splice
+- `28fe72e` add Daily Briefing workflow, weather 3h rating, missing assignments, and upload/submit fixes
 
 ### AI & ML (`brainwave`)
-- `0c5e9f3` bump default gemini model version to 3.8 flash
+- `55e6e42` improve AI handling in gemini service
+
+### UI & UX Polish (`polish`)
+- `dbdabce` refine icon128, icon16, and related files UI and usability
 
 ### Bug Fixes (`unbreak`)
-- `049404a` use free-tier premade ElevenLabs voice and auto-resolve on 402
+- `1771efd` fix issues in main, package lock, and related files
+- `6410a6c` finalize merged schemas, navigate tests, and briefing handler
 
-### Testing & Validation (`checkpoint`)
-- `1069405` add checks for test surfie math
-- `70b3c6e` add test case for zero setup fee calculations
-
-### Documentation (`scribble`)
-- `932eb7f` update brownie note documentation
+### Architecture & Tooling (`blueprint`)
+- `9ead290` organize schemas, extension manifest, and related files
+- `dbe58db` organize extension manifest, messages, and related files
