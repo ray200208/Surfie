@@ -222,6 +222,30 @@ class FormClassifyResponse(BaseModel):
     powered_by: str = "FastAPI + Gemini Flash"
 
 
+class FormVoicePolishRequest(BaseModel):
+    transcript: str = Field(..., min_length=1, max_length=1200)
+    source_language: FormLanguageCode = "EN"
+    field_label: str = Field(default="", max_length=160)
+    field_type: str = Field(default="text", max_length=40)
+
+    @field_validator("source_language", mode="before")
+    @classmethod
+    def _normalize_source_language(cls, v: object) -> str:
+        if isinstance(v, str):
+            upper = v.strip().upper()
+            if upper in {"EN", "HI", "TA", "KN", "TE"}:
+                return upper
+        return "EN"
+
+
+class FormVoicePolishResponse(BaseModel):
+    english_literal: str
+    professional: str
+    concise: str
+    detected_language: str = "en"
+    powered_by: str = "FastAPI + Gemini Flash"
+
+
 class PageSectionInput(BaseModel):
     selector: str = Field(..., min_length=1, max_length=500)
     tag: str = Field(default="p", max_length=24)

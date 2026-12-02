@@ -222,3 +222,10 @@ export interface WorkflowSchedule {
   nextRunAt?: number;
   lastRunAt?: number;
 }
+
+export interface DailyBriefingData {
+  schedule: string[];
+  weather: string;
+  deadlines: string[];
+  capturedAt: number;
+}

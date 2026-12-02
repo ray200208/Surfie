@@ -107,30 +107,80 @@ export async function sendToBackground<T = unknown>(message: PandaMessage): Prom
   });
 }
 
-/** Send a strictly typed message to a specific tab ID (enables background multitasking). */
-export async function sendToTab<T extends RequestMessageType>(
+const MISSING_RECEIVER_ERR =
+  'Content script not loaded on this tab yet. Refresh the webpage once and try again.';
+
+function isMissingReceiverError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /receiving end does not exist|could not establish connection/i.test(msg);
+}
+
+function rawSendToTab<T extends RequestMessageType>(
   tabId: number,
   message: Extract<PandaMessage, { type: T }>
 ): Promise<PandaResponseMap[T]> {
   return new Promise((resolve, reject) => {
-    chrome.tabs.sendMessage(tabId, message, (response: PandaResponseMap[T]) => {
-      const err = chrome.runtime.lastError;
-      if (err) {
-        reject(
-          new Error(
-            'Content script not loaded on this tab yet. Refresh the webpage once and try again.'
-          )
-        );
-        return;
-      }
-      resolve(response);
-    });
+    try {
+      chrome.tabs.sendMessage(tabId, message, (response: PandaResponseMap[T]) => {
+        const err = chrome.runtime.lastError;
+        if (err) {
+          reject(new Error(err.message || MISSING_RECEIVER_ERR));
+          return;
+        }
+        resolve(response);
+      });
+    } catch (syncErr) {
+      reject(syncErr instanceof Error ? syncErr : new Error(String(syncErr)));
+    }
   });
 }
 
 /**
+ * Send a strictly typed message to a specific tab ID (enables background multitasking).
+ * If the content script isn't loaded yet on an http(s) tab, injects content.js once,
+ * waits 150ms, and retries once.
+ */
+export async function sendToTab<T extends RequestMessageType>(
+  tabId: number,
+  message: Extract<PandaMessage, { type: T }>,
+  knownUrl?: string
+): Promise<PandaResponseMap[T]> {
+  try {
+    return await rawSendToTab(tabId, message);
+  } catch (firstErr) {
+    if (isMissingReceiverError(firstErr)) {
+      let url = knownUrl ?? '';
+      if (!url && typeof chrome !== 'undefined' && chrome.tabs?.get) {
+        url = (await chrome.tabs.get(tabId).catch(() => undefined))?.url ?? '';
+      }
+
+      const canInject =
+        (url.startsWith('http://') || url.startsWith('https://')) &&
+        typeof chrome !== 'undefined' &&
+        Boolean(chrome.scripting?.executeScript);
+
+      if (canInject) {
+        try {
+          await chrome.scripting.executeScript({
+            target: { tabId },
+            files: ['content.js'],
+          });
+          await new Promise<void>((r) => setTimeout(r, 150));
+          return await rawSendToTab(tabId, message);
+        } catch {
+          throw new Error(MISSING_RECEIVER_ERR);
+        }
+      }
+    }
+
+    throw new Error(MISSING_RECEIVER_ERR);
+  }
+}
+
+/**
  * Send a strictly typed message directly to the currently active Chrome tab's content script.
- * Automatically returns a helpful error on restricted chrome:// or extension pages.
+ * Automatically injects content.js once on http(s) tabs if needed, and returns a helpful error
+ * on restricted chrome:// or extension pages.
  */
 export async function sendToActiveTab<T extends RequestMessageType>(
   message: Extract<PandaMessage, { type: T }>
@@ -151,5 +201,5 @@ export async function sendToActiveTab<T extends RequestMessageType>(
     throw new Error('PandaPilot cannot inspect Chrome internal pages. Open any normal website tab.');
   }
 
-  return sendToTab(activeTab.id, message);
+  return sendToTab(activeTab.id, message, url);
 }
