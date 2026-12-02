@@ -25,6 +25,7 @@ function getVariantColors(variant: HighlightTarget['variant']) {
       ring: '#D97706',
       glow: 'rgba(217, 119, 6, 0.35)',
       badgeBg: '#D97706',
+      tint: 'rgba(217, 119, 6, 0.08)',
     };
   }
   if (variant === 'success') {
@@ -32,12 +33,14 @@ function getVariantColors(variant: HighlightTarget['variant']) {
       ring: '#059669',
       glow: 'rgba(5, 150, 105, 0.35)',
       badgeBg: '#059669',
+      tint: 'rgba(5, 150, 105, 0.08)',
     };
   }
   return {
-    ring: '#331E6D',
-    glow: 'rgba(51, 30, 109, 0.42)',
-    badgeBg: '#331E6D',
+    ring: '#0EA5E9',
+    glow: 'rgba(14, 165, 233, 0.4)',
+    badgeBg: 'linear-gradient(135deg, #2563EB 0%, #0EA5E9 100%)',
+    tint: 'rgba(14, 165, 233, 0.08)',
   };
 }
 
@@ -189,7 +192,7 @@ export function highlightElement(target: HighlightTarget): {
         position: fixed;
         border: 3px solid ${colors.ring};
         border-radius: 10px;
-        background: rgba(51, 30, 109, 0.06);
+        background: ${colors.tint};
         animation: ppPulse 1.8s infinite;
         transition: all 140ms ease;
         pointer-events: none;
@@ -207,7 +210,7 @@ export function highlightElement(target: HighlightTarget): {
         line-height: 1.35;
         padding: 8px 11px;
         border-radius: 10px;
-        box-shadow: 0 10px 25px rgba(30, 27, 75, 0.28);
+        box-shadow: 0 10px 25px rgba(15, 23, 42, 0.22);
         pointer-events: auto;
         display: flex;
         flex-direction: column;

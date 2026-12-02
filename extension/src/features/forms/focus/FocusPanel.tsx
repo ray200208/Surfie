@@ -12,9 +12,20 @@ import { isApaarExcludedField } from './fieldSafety';
 import { matchOptionByValueOrLabel } from './optionMatch';
 import { parseSpokenDate } from './plainQuestion';
 import type { ExcludedScannedField } from './scanMessages';
-import type { FocusField as FocusFieldModel, FocusForm, FocusMode, FocusStep } from './types';
+import type {
+  FocusField as FocusFieldModel,
+  FocusFieldSource,
+  FocusForm,
+  FocusMode,
+  FocusStep,
+} from './types';
 import type { LanguageCode, PersonaProfile } from '../../../shared/types';
-import { LANGUAGE_META, requestElevenLabsTts } from '../../../shared/voiceClient';
+import {
+  LANGUAGE_META,
+  requestElevenLabsTts,
+  requestFormVoicePolish,
+  type FormVoiceSuggestion,
+} from '../../../shared/voiceClient';
 import ApaarHelperCard from './ApaarHelperCard';
 import FocusField from './FocusField';
 import ReviewCard from './ReviewCard';
@@ -85,6 +96,8 @@ export default function FocusPanel({
   const [showingOriginal, setShowingOriginal] = useState(false);
   const [acceptAllPending, setAcceptAllPending] = useState(false);
   const [acceptAllNotice, setAcceptAllNotice] = useState<string | null>(null);
+  const [voiceSuggestions, setVoiceSuggestions] = useState<Record<string, FormVoiceSuggestion>>({});
+  const [translatingFieldId, setTranslatingFieldId] = useState<string | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const propFormRef = useRef(form);
   const lastEmittedFormRef = useRef<FocusForm | null>(null);
@@ -328,9 +341,9 @@ export default function FocusPanel({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [collapseToOriginal, isActive, showingOriginal]);
 
-  const updateField = (fieldId: string, value: string) => {
+  const updateField = (fieldId: string, value: string, source: FocusFieldSource = 'user') => {
     setFocusedFieldId(fieldId);
-    const nextForm = applyFieldValue(localForm, fieldId, value, 'user');
+    const nextForm = applyFieldValue(localForm, fieldId, value, source);
     if (nextForm === localForm) return;
     setLocalForm(nextForm);
     // Recompute plan reactively if another field conditionally depends on this choice ("If other")
@@ -363,46 +376,99 @@ export default function FocusPanel({
     setStepIndex(0);
   };
 
-  const handleVoiceTranscript = (transcript: string) => {
+  const handleVoiceTranscript = async (transcript: string) => {
     const targetField =
       temporaryEditField ??
       stepFields.find((f) => !isFieldAnswered(f)) ??
       stepFields[0];
     if (!targetField) return;
 
-    if (targetField.inputType === 'date') {
-      const parsedDate = parseSpokenDate(transcript);
-      if (parsedDate) {
-        updateField(targetField.id, parsedDate);
-        return;
-      }
-    }
+    setTranslatingFieldId(targetField.id);
+    try {
+      const polished = await requestFormVoicePolish({
+        transcript,
+        sourceLanguage: language,
+        fieldLabel: targetField.label,
+        fieldType: targetField.inputType,
+      });
 
-    if (
-      (targetField.inputType === 'select' || targetField.inputType === 'radio') &&
-      targetField.options?.length
-    ) {
-      const matched = matchOptionByValueOrLabel(targetField.options, transcript);
-      if (matched) {
-        updateField(targetField.id, matched.value);
-        return;
+      if (targetField.inputType === 'date') {
+        const parsedDate =
+          parseSpokenDate(polished.concise) ??
+          parseSpokenDate(polished.englishLiteral) ??
+          parseSpokenDate(transcript);
+        if (parsedDate) {
+          updateField(targetField.id, parsedDate, 'voice');
+          return;
+        }
       }
-    }
 
-    const existing = targetField.value.trim();
-    const nextValue =
-      targetField.inputType === 'textarea' && existing ? `${existing} ${transcript}` : transcript;
-    updateField(targetField.id, nextValue);
+      if (
+        (targetField.inputType === 'select' || targetField.inputType === 'radio') &&
+        targetField.options?.length
+      ) {
+        const matched =
+          matchOptionByValueOrLabel(targetField.options, polished.concise) ??
+          matchOptionByValueOrLabel(targetField.options, polished.englishLiteral) ??
+          matchOptionByValueOrLabel(targetField.options, transcript);
+        if (matched) {
+          updateField(targetField.id, matched.value, 'voice');
+          return;
+        }
+      }
+
+      const defaultChoice: 'professional' | 'concise' =
+        targetField.inputType === 'textarea' ? 'professional' : 'concise';
+      const chosenText = polished[defaultChoice];
+      updateField(targetField.id, chosenText, 'voice');
+
+      if (['text', 'textarea', 'email', 'tel', 'number'].includes(targetField.inputType)) {
+        setVoiceSuggestions((prev) => ({
+          ...prev,
+          [targetField.id]: {
+            original: polished.originalTranscript,
+            englishLiteral: polished.englishLiteral,
+            professional: polished.professional,
+            concise: polished.concise,
+            activeChoice: defaultChoice,
+          },
+        }));
+      }
+    } finally {
+      setTranslatingFieldId((curr) => (curr === targetField.id ? null : curr));
+    }
+  };
+
+  const handleSelectVoiceSuggestion = (
+    fieldId: string,
+    variant: 'professional' | 'concise',
+    text: string
+  ) => {
+    setVoiceSuggestions((prev) => {
+      const existing = prev[fieldId];
+      if (!existing) return prev;
+      return { ...prev, [fieldId]: { ...existing, activeChoice: variant } };
+    });
+    updateField(fieldId, text, 'voice');
+  };
+
+  const handleDismissVoiceSuggestion = (fieldId: string) => {
+    setVoiceSuggestions((prev) => {
+      if (!(fieldId in prev)) return prev;
+      const next = { ...prev };
+      delete next[fieldId];
+      return next;
+    });
   };
 
   if (showingOriginal) {
     return (
-      <div className="flex items-center justify-between gap-3 rounded-xl border border-[#E2E8F0] bg-white px-4 py-3 shadow-sm">
+      <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#E2E8F0] bg-white px-4 py-3 surfie-card">
         <span className="text-xs font-semibold text-[#475569]">Viewing the webpage</span>
         <button
           type="button"
           onClick={() => setShowingOriginal(false)}
-          className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-bold text-[#331E6D] transition hover:bg-[#F3F0FF] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40"
+          className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-bold text-[#2563EB] transition hover:bg-[#EFF6FF] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]/40"
         >
           Back to guided filling
         </button>
@@ -438,12 +504,12 @@ export default function FocusPanel({
   const unitLabel = mode === 'spotlight-only' ? 'Question' : 'Card';
 
   return (
-    <section className="space-y-3 rounded-xl bg-[#F8F9FC] text-[#1E1B4B]">
-      <header className="space-y-3 rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-sm">
+    <section className="space-y-3 rounded-2xl bg-[#F4F7FB] text-[#0F172A]">
+      <header className="space-y-3 rounded-2xl border border-[#E2E8F0] bg-white p-4 surfie-card">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
-            <p className="text-[10px] font-bold uppercase tracking-wider text-[#331E6D]">Guided Filling</p>
-            <h2 className="mt-0.5 truncate text-sm font-bold text-[#1E1B4B]">{localForm.title}</h2>
+            <p className="text-[11px] font-bold uppercase tracking-wider text-[#0284C7]">Guided Filling</p>
+            <h2 className="font-display mt-0.5 truncate text-[15px] font-extrabold text-[#0F172A]">{localForm.title}</h2>
           </div>
           {onExit && (
             <button
@@ -452,7 +518,7 @@ export default function FocusPanel({
                 stopAutoRead();
                 onExit();
               }}
-              className="shrink-0 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#475569] transition hover:bg-[#F8F9FC] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40"
+              className="shrink-0 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#475569] transition hover:bg-[#F4F7FB] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]/40"
             >
               Exit
             </button>
@@ -460,7 +526,7 @@ export default function FocusPanel({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-y border-[#F1F5F9] py-2">
-          <div className="inline-flex rounded-lg bg-[#F1F5F9] p-0.5" aria-label="Filling layout">
+          <div className="inline-flex rounded-full bg-[#F1F5F9] p-0.5" aria-label="Filling layout">
             {([
               ['cards', 'Cards'],
               ['spotlight-only', 'One by one'],
@@ -470,9 +536,9 @@ export default function FocusPanel({
                 type="button"
                 aria-pressed={mode === modeId}
                 onClick={() => changeMode(modeId)}
-                className={`rounded-md px-2.5 py-1 text-[10px] font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40 ${mode === modeId
-                  ? 'bg-white text-[#331E6D] shadow-xs'
-                  : 'text-[#475569] hover:text-[#1E1B4B]'
+                className={`rounded-full px-2.5 py-1 text-[10px] font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]/40 ${mode === modeId
+                  ? 'bg-white text-[#2563EB] shadow-xs'
+                  : 'text-[#475569] hover:text-[#0F172A]'
                   }`}
               >
                 {label}
@@ -486,9 +552,9 @@ export default function FocusPanel({
               aria-pressed={autoRead}
               onClick={() => setAutoRead((prev) => !prev)}
               title="Automatically read each question aloud"
-              className={`h-8 rounded-lg border px-2 text-[10px] font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40 ${autoRead
-                ? 'border-[#331E6D] bg-[#F3F0FF] text-[#331E6D]'
-                : 'border-[#E2E8F0] bg-white text-[#475569] hover:border-[#331E6D]/40 hover:text-[#331E6D]'
+              className={`h-8 rounded-lg border px-2 text-[10px] font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]/40 ${autoRead
+                ? 'border-[#2563EB] bg-[#EFF6FF] text-[#2563EB]'
+                : 'border-[#E2E8F0] bg-white text-[#475569] hover:border-[#0EA5E9]/50 hover:text-[#2563EB]'
                 }`}
             >
               {autoRead ? 'Auto-read: On' : 'Auto-read'}
@@ -500,26 +566,28 @@ export default function FocusPanel({
                 setLanguage(next);
                 onLanguageChange?.(next);
               }}
-              onTranscript={handleVoiceTranscript}
+              onTranscript={(transcript) => {
+                void handleVoiceTranscript(transcript);
+              }}
             />
           </div>
         </div>
 
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-2 text-[11px]">
-            <span aria-live="polite" className="font-bold text-[#1E1B4B]">
+            <span aria-live="polite" className="font-bold text-[#0F172A]">
               {currentStep.kind === 'review' ? 'Final review' : `${unitLabel} ${stepIndex + 1} of ${plan.steps.length}`}
             </span>
             <button
               type="button"
               onClick={collapseToOriginal}
-              className="text-[10px] font-bold text-[#331E6D] underline-offset-2 hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40"
+              className="text-[10px] font-bold text-[#2563EB] underline-offset-2 hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]/40"
             >
               Peek at page
             </button>
           </div>
           <div
-            className="h-1.5 overflow-hidden rounded-full bg-[#E2E8F0]"
+            className="h-2 overflow-hidden rounded-full bg-[#E2E8F0]"
             role="progressbar"
             aria-label="Form filling progress"
             aria-valuemin={0}
@@ -527,7 +595,7 @@ export default function FocusPanel({
             aria-valuenow={Math.round(progress)}
           >
             <div
-              className="h-full rounded-full bg-[#331E6D] transition-[width] duration-200"
+              className="h-full rounded-full pp-cta-gradient transition-[width] duration-200"
               style={{ width: `${progress}%` }}
             />
           </div>
@@ -538,7 +606,7 @@ export default function FocusPanel({
                   {acceptAllNotice ||
                     `${autoFilledCount} ${autoFilledCount === 1 ? 'field' : 'fields'} ready from your profile`}
                 </p>
-                <p className="truncate text-[10px] text-[#065F46]">
+                <p className="truncate text-[10px] text-[#059669]/90">
                   {autoFilledFields
                     .slice(0, 3)
                     .map((f) => f.label)
@@ -551,7 +619,7 @@ export default function FocusPanel({
                   type="button"
                   disabled={acceptAllPending}
                   onClick={() => void handleAcceptAllClick()}
-                  className="pp-cta-gradient shrink-0 rounded-lg px-2.5 py-1 text-[10px] font-bold text-white shadow-xs transition cursor-pointer disabled:opacity-50"
+                  className="pp-cta-gradient shrink-0 rounded-lg px-2.5 py-1 text-[10px] font-bold text-white transition cursor-pointer disabled:opacity-50"
                 >
                   {acceptAllPending ? 'Filling…' : 'Accept All'}
                 </button>
@@ -562,7 +630,7 @@ export default function FocusPanel({
       </header>
 
       {mediumConfidenceFields.length > 0 && currentStep.kind !== 'review' && onResolveSuggestion && (
-        <div className="space-y-2 rounded-xl border border-[#FDE68A] bg-[#FFFBEB] p-3 text-xs text-[#1E1B4B]">
+        <div className="space-y-2 rounded-2xl border border-[#FDE68A] bg-[#FEF3C7]/70 p-3 text-xs text-[#0F172A]">
           <p className="text-[10px] font-bold uppercase tracking-wider text-[#D97706]">
             Confirm suggested match
           </p>
@@ -573,24 +641,24 @@ export default function FocusPanel({
             return (
               <div
                 key={field.id}
-                className="flex items-center justify-between gap-2 rounded-lg border border-[#FDE68A]/80 bg-white px-2.5 py-2"
+                className="flex items-center justify-between gap-2 rounded-xl border border-[#FDE68A] bg-white px-2.5 py-2"
               >
                 <div className="min-w-0">
-                  <p className="truncate text-[11px] font-bold text-[#1E1B4B]">{field.label}</p>
+                  <p className="truncate text-[11px] font-bold text-[#0F172A]">{field.label}</p>
                   <p className="truncate text-[10px] text-[#475569]">Use &ldquo;{suggestedVal}&rdquo;?</p>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
                   <button
                     type="button"
                     onClick={() => onResolveSuggestion(field, true)}
-                    className="rounded-md bg-[#331E6D] px-2 py-1 text-[10px] font-bold text-white transition hover:bg-[#271554] cursor-pointer"
+                    className="rounded-md bg-[#2563EB] px-2 py-1 text-[10px] font-bold text-white transition hover:bg-[#1D4ED8] cursor-pointer"
                   >
                     Yes
                   </button>
                   <button
                     type="button"
                     onClick={() => onResolveSuggestion(field, false)}
-                    className="rounded-md border border-[#E2E8F0] bg-white px-2 py-1 text-[10px] font-semibold text-[#64748B] transition hover:bg-[#F8F9FC] cursor-pointer"
+                    className="rounded-md border border-[#E2E8F0] bg-white px-2 py-1 text-[10px] font-semibold text-[#64748B] transition hover:bg-[#F4F7FB] cursor-pointer"
                   >
                     No
                   </button>
@@ -609,8 +677,8 @@ export default function FocusPanel({
           onConfirm={confirm}
         />
       ) : (
-        <div className="rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-xs">
-          <h3 ref={headingRef} tabIndex={-1} className="text-sm font-bold text-[#1E1B4B] focus:outline-none">
+        <div className="surfie-animate-in rounded-2xl border border-[#E2E8F0] bg-white p-4 surfie-card">
+          <h3 ref={headingRef} tabIndex={-1} className="font-display text-[15px] font-extrabold text-[#0F172A] focus:outline-none">
             {isTemporaryEditing ? `Edit ${temporaryEditField.label}` : currentStep.title}
           </h3>
           {isTemporaryEditing ? (
@@ -618,6 +686,10 @@ export default function FocusPanel({
               <FocusField
                 field={temporaryEditField}
                 language={language}
+                voiceSuggestion={voiceSuggestions[temporaryEditField.id] ?? null}
+                isTranslatingVoice={translatingFieldId === temporaryEditField.id}
+                onSelectVoiceSuggestion={handleSelectVoiceSuggestion}
+                onDismissVoiceSuggestion={handleDismissVoiceSuggestion}
                 onFocus={() => setFocusedFieldId(temporaryEditField.id)}
                 onRefreshOptions={onRefreshOptions}
                 onSaveCustomField={onSaveCustomField}
@@ -627,7 +699,7 @@ export default function FocusPanel({
                 <button
                   type="button"
                   onClick={() => setTemporaryEditFieldId(null)}
-                  className="rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#475569] transition hover:bg-[#F8F9FC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40"
+                  className="rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#475569] transition hover:bg-[#F4F7FB] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]/40"
                 >
                   Done
                 </button>
@@ -640,6 +712,10 @@ export default function FocusPanel({
                   key={field.id}
                   field={field}
                   language={language}
+                  voiceSuggestion={voiceSuggestions[field.id] ?? null}
+                  isTranslatingVoice={translatingFieldId === field.id}
+                  onSelectVoiceSuggestion={handleSelectVoiceSuggestion}
+                  onDismissVoiceSuggestion={handleDismissVoiceSuggestion}
                   onFocus={() => setFocusedFieldId(field.id)}
                   onRefreshOptions={onRefreshOptions}
                   onSaveCustomField={onSaveCustomField}
@@ -663,7 +739,7 @@ export default function FocusPanel({
           type="button"
           onClick={() => handleStepChange(stepIndex - 1)}
           disabled={stepIndex === 0 || isSyncing}
-          className="rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#475569] transition hover:bg-[#F8F9FC] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40 disabled:cursor-not-allowed disabled:opacity-45"
+          className="rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#475569] transition hover:bg-[#F4F7FB] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]/40 disabled:cursor-not-allowed disabled:opacity-45"
         >
           Back
         </button>
@@ -672,7 +748,7 @@ export default function FocusPanel({
             type="button"
             onClick={() => handleStepChange(stepIndex + 1)}
             disabled={!canSkip || isLastStep || isSyncing}
-            className="rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#475569] transition hover:bg-[#F8F9FC] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40 disabled:cursor-not-allowed disabled:opacity-45"
+            className="rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#475569] transition hover:bg-[#F4F7FB] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]/40 disabled:cursor-not-allowed disabled:opacity-45"
           >
             Skip
           </button>
@@ -680,7 +756,7 @@ export default function FocusPanel({
             type="button"
             onClick={() => void advance()}
             disabled={!requiredFieldsComplete || isSyncing}
-            className="pp-cta-gradient rounded-xl px-4 py-2 text-xs font-bold text-white shadow-sm transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/50 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+            className="pp-cta-gradient rounded-xl px-4 py-2 text-[13px] font-bold text-white transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]/50 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {isSyncing ? 'Loading changes…' : 'Next'}
           </button>

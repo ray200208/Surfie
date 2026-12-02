@@ -19,7 +19,7 @@ interface FormsPanelProps {
 type PersonaId = 'college' | 'personal';
 
 const INPUT_CLASS =
-  'w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs text-[#1E1B4B] outline-none transition focus:border-[#331E6D] focus:ring-2 focus:ring-[#331E6D]/20';
+  'w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs text-[#0F172A] outline-none transition focus:border-[#2563EB] focus:ring-2 focus:ring-[#0EA5E9]/20';
 
 export const FormsPanel: React.FC<FormsPanelProps> = ({
   onLayerChange: _onLayerChange,
@@ -83,26 +83,26 @@ export const FormsPanel: React.FC<FormsPanelProps> = ({
 
   return (
     <div className="space-y-3.5">
-      <section aria-label="Your Browser Vault" className="space-y-3 rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-sm">
+      <section aria-label="Your Browser Vault" className="space-y-3 rounded-2xl border border-[#E2E8F0] bg-white p-4 surfie-card">
         <div className="flex items-start justify-between gap-2">
           <div>
-            <span className="text-[10px] font-bold uppercase tracking-wider text-[#331E6D]">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-[#0284C7]">
               Form Assistant
             </span>
-            <h2 className="mt-0.5 text-sm font-bold text-[#1E1B4B]">Your Device Profile</h2>
+            <h2 className="font-display mt-0.5 text-[16px] font-extrabold text-[#0F172A]">Your Device Profile</h2>
           </div>
 
-          <div className="inline-flex rounded-lg bg-[#F1F5F9] p-0.5 text-[10px] font-bold" aria-label="Choose profile">
+          <div className="inline-flex rounded-full bg-[#F1F5F9] p-0.5 text-[10px] font-bold" aria-label="Choose profile">
             {(['college', 'personal'] as const).map((id) => (
               <button
                 key={id}
                 type="button"
                 aria-pressed={activePersonaId === id}
                 onClick={() => void handleSwitchPersona(id)}
-                className={`rounded-md px-2.5 py-1 transition-all duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40 ${
+                className={`rounded-full px-2.5 py-1 transition-all duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]/40 ${
                   activePersonaId === id
-                    ? 'bg-white text-[#331E6D] shadow-xs'
-                    : 'text-[#64748B] hover:text-[#1E1B4B]'
+                    ? 'bg-white text-[#2563EB] shadow-xs'
+                    : 'text-[#64748B] hover:text-[#0F172A]'
                 }`}
               >
                 {id === 'college' ? 'College' : 'Personal'}
@@ -112,7 +112,7 @@ export const FormsPanel: React.FC<FormsPanelProps> = ({
         </div>
 
         {editingVault && draft ? (
-          <form onSubmit={(e) => void handleSaveVault(e)} autoComplete="on" className="space-y-2 rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] p-3">
+          <form onSubmit={(e) => void handleSaveVault(e)} autoComplete="on" className="space-y-2 rounded-xl border border-[#E2E8F0] bg-[#F4F7FB] p-3">
             <p className="text-[10px] leading-relaxed text-[#475569]">
               Tap any box below to pick from Chrome&apos;s saved autofill on this device, or type your own details.
             </p>
@@ -170,22 +170,22 @@ export const FormsPanel: React.FC<FormsPanelProps> = ({
                   setEditingVault(false);
                   setDraft(null);
                 }}
-                className="rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#475569] hover:bg-[#F8F9FC] cursor-pointer"
+                className="rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#475569] hover:bg-[#F4F7FB] cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="pp-cta-gradient rounded-lg px-3 py-1.5 text-[11px] font-bold text-white shadow-xs cursor-pointer"
+                className="pp-cta-gradient rounded-lg px-3 py-1.5 text-[11px] font-bold text-white cursor-pointer"
               >
                 Save to device
               </button>
             </div>
           </form>
         ) : activePersona && !profileEmpty ? (
-          <div className="space-y-1 rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] p-3 text-[11px]">
+          <div className="space-y-1 rounded-xl border border-[#E2E8F0] bg-[#F4F7FB] p-3 text-[11px]">
             <div className="flex items-center justify-between gap-2">
-              <span className="truncate font-bold text-[#1E1B4B]">
+              <span className="truncate font-bold text-[#0F172A]">
                 {activePersona.fullName || 'Saved profile'}
               </span>
               <div className="flex shrink-0 items-center gap-1.5">
@@ -196,7 +196,7 @@ export const FormsPanel: React.FC<FormsPanelProps> = ({
                   type="button"
                   onClick={openVaultEditor}
                   aria-label="Edit profile"
-                  className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white px-2 py-0.5 text-[10px] font-bold text-[#331E6D] transition hover:bg-[#F3F0FF] cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white px-2 py-0.5 text-[10px] font-bold text-[#2563EB] transition hover:bg-[#EFF6FF] cursor-pointer"
                 >
                   <Pencil className="h-2.5 w-2.5" /> Edit
                 </button>
@@ -213,15 +213,15 @@ export const FormsPanel: React.FC<FormsPanelProps> = ({
             )}
           </div>
         ) : (
-          <div className="space-y-2 rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8F9FC] p-3 text-[11px]">
-            <p className="font-semibold text-[#1E1B4B]">No saved details yet on this browser</p>
+          <div className="space-y-2 rounded-xl border border-dashed border-[#CBD5E1] bg-[#F4F7FB] p-3 text-[11px]">
+            <p className="font-semibold text-[#0F172A]">No saved details yet on this browser</p>
             <p className="leading-relaxed text-[#475569]">
               Import from Chrome autofill once, or just start filling a form—Surfie will learn and save your details privately on this device.
             </p>
             <button
               type="button"
               onClick={openVaultEditor}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#331E6D]/30 bg-white px-2.5 py-1.5 text-[11px] font-bold text-[#331E6D] transition hover:bg-[#F3F0FF] cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#BFDBFE] bg-white px-2.5 py-1.5 text-[11px] font-bold text-[#2563EB] transition hover:bg-[#EFF6FF] cursor-pointer"
             >
               <Pencil className="h-3 w-3" /> Add / Import from Chrome
             </button>

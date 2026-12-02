@@ -258,14 +258,14 @@ export const ParkingPanel: React.FC<ParkingPanelProps> = ({
 
   return (
     <div className="space-y-3.5">
-      <section className="rounded-2xl border border-[#E2E8F0] bg-white p-4 shadow-xs space-y-3">
+      <section className="rounded-2xl border border-[#E2E8F0] bg-white p-4 surfie-card space-y-3">
         <div className="flex items-start justify-between gap-2">
           <div>
             <div className="flex items-center gap-1.5">
-              <Lightbulb className="h-4 w-4 text-[#331E6D]" />
-              <h2 className="text-sm font-bold text-[#1E1B4B]">Idea Parking Lot</h2>
+              <Lightbulb className="h-4 w-4 text-[#0284C7]" />
+              <h2 className="font-display text-[16px] font-extrabold text-[#0F172A]">Idea Parking Lot</h2>
             </div>
-            <p className="text-[11px] text-[#64748B] mt-1 leading-relaxed">
+            <p className="text-[12.5px] text-[#475569] mt-1 leading-relaxed">
               Right-click anything with &ldquo;Park to Surfie&rdquo; or capture this tab with a voice note &amp; reminder.
             </p>
           </div>
@@ -282,20 +282,20 @@ export const ParkingPanel: React.FC<ParkingPanelProps> = ({
           type="button"
           onClick={() => void handleCaptureCurrentTab()}
           disabled={capturingTab}
-          className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#DDD6FE] bg-[#F5F3FF] px-3 py-2 text-xs font-bold text-[#331E6D] hover:bg-[#EDE9FE] cursor-pointer disabled:opacity-60"
+          className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-3 py-2.5 text-[13px] font-bold text-[#0284C7] hover:bg-[#DBEAFE] cursor-pointer disabled:opacity-60"
         >
           <BookmarkPlus className="h-3.5 w-3.5" />
           {capturingTab ? 'Capturing Tab…' : 'Park Current Tab'}
         </button>
 
         {pendingCapture && (
-          <div className="rounded-xl border border-[#DDD6FE] bg-[#FAF9FF] p-3 space-y-1.5">
+          <div className="rounded-xl border border-[#BFDBFE] bg-[#F0F9FF] p-3 space-y-1.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 min-w-0">
-                <span className="rounded-full bg-[#331E6D] px-2 py-0.5 text-[9px] font-bold uppercase text-white shrink-0">
+                <span className="rounded-full bg-[#2563EB] px-2 py-0.5 text-[9px] font-bold uppercase text-white shrink-0">
                   {pendingCapture.mediaType}
                 </span>
-                <span className="truncate text-[11px] font-bold text-[#1E1B4B]">
+                <span className="truncate text-[11px] font-bold text-[#0F172A]">
                   {pendingCapture.pageTitle || pendingCapture.url || 'Captured page'}
                 </span>
               </div>
@@ -303,7 +303,7 @@ export const ParkingPanel: React.FC<ParkingPanelProps> = ({
                 type="button"
                 onClick={() => void handleDismissPending()}
                 aria-label="Clear pending capture"
-                className="text-[#94A3B8] hover:text-[#1E1B4B] cursor-pointer shrink-0"
+                className="text-[#94A3B8] hover:text-[#0F172A] cursor-pointer shrink-0"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -314,7 +314,7 @@ export const ParkingPanel: React.FC<ParkingPanelProps> = ({
               </p>
             )}
             {pendingCapture.timestampSec != null && pendingCapture.timestampSec > 0 && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-white border border-[#E2E8F0] px-2 py-0.5 text-[10px] font-semibold text-[#331E6D]">
+              <span className="inline-flex items-center gap-1 rounded-full bg-white border border-[#E2E8F0] px-2 py-0.5 text-[10px] font-semibold text-[#0284C7]">
                 <Clock className="h-3 w-3" /> Captured at {formatSeconds(pendingCapture.timestampSec)}
               </span>
             )}
@@ -332,7 +332,7 @@ export const ParkingPanel: React.FC<ParkingPanelProps> = ({
                   ? 'Add note or deadline (e.g. before Jan 15)…'
                   : langMeta.placeholder
               }
-              className="flex-1 rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] px-3 py-2 text-xs text-[#1E1B4B] placeholder:text-[#94A3B8] focus:border-[#331E6D] focus:bg-white focus:outline-none"
+              className="flex-1 rounded-xl border border-[#E2E8F0] bg-[#F4F7FB] px-3 py-2 text-[13px] text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:bg-white focus:outline-none"
             />
             <VoiceInputButton
               language={language}
@@ -343,14 +343,14 @@ export const ParkingPanel: React.FC<ParkingPanelProps> = ({
             <button
               type="submit"
               disabled={saving || (!noteDraft.trim() && !pendingCapture)}
-              className="pp-cta-gradient inline-flex h-8 items-center gap-1 rounded-xl px-3 text-xs font-bold text-white shadow-xs disabled:opacity-45 cursor-pointer shrink-0"
+              className="pp-cta-gradient inline-flex h-9 items-center gap-1 rounded-xl px-3.5 text-[13px] font-bold text-white disabled:opacity-45 cursor-pointer shrink-0"
             >
               <Plus className="h-3.5 w-3.5" />
               {saving ? 'Saving…' : pendingCapture ? 'Park & Organize' : 'Park'}
             </button>
           </div>
           {voiceStatus && (
-            <p className="text-[10px] font-medium text-[#331E6D] px-1 truncate">{voiceStatus}</p>
+            <p className="text-[10px] font-medium text-[#0284C7] px-1 truncate">{voiceStatus}</p>
           )}
           {statusNote && (
             <p className="text-[10px] font-semibold text-[#059669] px-1">{statusNote}</p>
@@ -374,8 +374,8 @@ export const ParkingPanel: React.FC<ParkingPanelProps> = ({
                 onClick={() => setSelectedCategory(cat)}
                 className={`rounded-full border px-2.5 py-1 text-[10px] font-bold transition cursor-pointer ${
                   active
-                    ? 'border-[#331E6D] bg-[#331E6D] text-white'
-                    : 'border-[#E2E8F0] bg-white text-[#475569] hover:border-[#331E6D]/40'
+                    ? 'pp-cta-gradient border-transparent text-white'
+                    : 'border-[#E2E8F0] bg-white text-[#475569] hover:border-[#0EA5E9]/60'
                 }`}
               >
                 {cat} ({count})
@@ -386,7 +386,7 @@ export const ParkingPanel: React.FC<ParkingPanelProps> = ({
       )}
 
       {filteredItems.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-[#CBD5E1] bg-white/70 p-6 text-center space-y-1.5">
+        <div className="rounded-2xl border border-dashed border-[#CBD5E1] bg-white/80 p-6 text-center space-y-1.5">
           <Lightbulb className="h-5 w-5 text-[#94A3B8] mx-auto" />
           <div className="text-xs font-bold text-[#475569]">No parked ideas yet</div>
           <p className="text-[11px] text-[#64748B]">
@@ -395,19 +395,20 @@ export const ParkingPanel: React.FC<ParkingPanelProps> = ({
         </div>
       ) : (
         <div className="space-y-2.5">
-          {filteredItems.map((item) => (
+          {filteredItems.map((item, idx) => (
             <article
               key={item.id}
-              className="rounded-2xl border border-[#E2E8F0] bg-white p-3.5 shadow-xs space-y-2"
+              style={{ animationDelay: `${Math.min(idx, 6) * 35}ms` }}
+              className="surfie-interactive-card surfie-animate-in rounded-2xl border border-[#E2E8F0] bg-white p-3.5 hover:border-[#7DD3FC] space-y-2"
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="rounded-full border border-[#DDD6FE] bg-[#F5F3FF] px-2 py-0.5 text-[9px] font-bold text-[#331E6D]">
+                    <span className="rounded-full border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-0.5 text-[9px] font-bold text-[#0284C7]">
                       {item.category}
                     </span>
                     {item.timestampSec != null && item.timestampSec > 0 && (
-                      <span className="rounded-full border border-[#E2E8F0] bg-[#F8F9FC] px-2 py-0.5 text-[9px] font-bold text-[#475569]">
+                      <span className="rounded-full border border-[#E2E8F0] bg-[#F4F7FB] px-2 py-0.5 text-[9px] font-bold text-[#475569]">
                         ▶ {formatSeconds(item.timestampSec)}
                       </span>
                     )}
@@ -419,13 +420,13 @@ export const ParkingPanel: React.FC<ParkingPanelProps> = ({
                       onClick={() => void handleOpenParkedItem(item)}
                       className="group flex items-center gap-1 text-left cursor-pointer"
                     >
-                      <span className="text-xs font-bold text-[#1E1B4B] group-hover:text-[#331E6D] group-hover:underline break-words">
+                      <span className="text-xs font-bold text-[#0F172A] group-hover:text-[#2563EB] group-hover:underline break-words">
                         {item.cleanTitle}
                       </span>
-                      <ExternalLink className="h-3 w-3 shrink-0 text-[#94A3B8] group-hover:text-[#331E6D]" />
+                      <ExternalLink className="h-3 w-3 shrink-0 text-[#94A3B8] group-hover:text-[#2563EB]" />
                     </button>
                   ) : (
-                    <p className="text-xs font-bold text-[#1E1B4B] break-words">{item.cleanTitle}</p>
+                    <p className="text-xs font-bold text-[#0F172A] break-words">{item.cleanTitle}</p>
                   )}
 
                   {item.contextTranscript && item.contextTranscript !== item.cleanTitle && (
@@ -433,7 +434,7 @@ export const ParkingPanel: React.FC<ParkingPanelProps> = ({
                   )}
 
                   {item.selectionText && (
-                    <p className="rounded-lg bg-[#F8F9FC] border border-[#E2E8F0] px-2 py-1 text-[10px] text-[#475569] line-clamp-2 break-words">
+                    <p className="rounded-lg bg-[#F4F7FB] border border-[#E2E8F0] px-2 py-1 text-[10px] text-[#475569] line-clamp-2 break-words">
                       &ldquo;{item.selectionText}&rdquo;
                     </p>
                   )}
@@ -463,7 +464,7 @@ export const ParkingPanel: React.FC<ParkingPanelProps> = ({
                     onClick={() => void handleDelete(item.id)}
                     title="Delete parked item"
                     aria-label="Delete parked item"
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E2E8F0] bg-white text-[#94A3B8] hover:border-[#FECACA] hover:bg-[#FEF2F2] hover:text-[#DC2626] cursor-pointer"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E2E8F0] bg-white text-[#94A3B8] hover:border-[#FECACA] hover:bg-[#FEE2E2] hover:text-[#DC2626] cursor-pointer"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -482,7 +483,7 @@ export const ParkingPanel: React.FC<ParkingPanelProps> = ({
                       href={buildGoogleCalendarUrl(item)}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 rounded-lg border border-[#DDD6FE] bg-[#F5F3FF] px-2 py-1 text-[10px] font-bold text-[#331E6D] hover:bg-[#EDE9FE]"
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-1 text-[10px] font-bold text-[#0284C7] hover:bg-[#DBEAFE]"
                     >
                       <Calendar className="h-3 w-3" />
                       Add to Google Calendar
@@ -490,7 +491,7 @@ export const ParkingPanel: React.FC<ParkingPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => downloadIcsFile(item)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8F9FC] px-2 py-1 text-[10px] font-semibold text-[#475569] hover:bg-[#F1F5F9] cursor-pointer"
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-[#F4F7FB] px-2 py-1 text-[10px] font-semibold text-[#475569] hover:bg-[#F1F5F9] cursor-pointer"
                     >
                       <Download className="h-3 w-3" />
                       Download .ics

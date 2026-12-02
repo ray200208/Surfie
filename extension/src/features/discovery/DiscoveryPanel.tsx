@@ -17,6 +17,7 @@ import {
 import { sendToActiveTab, sendToTab, type PandaMessage } from '../../shared/messages';
 import type { ExecutionLayer, LanguageCode, PageLink, PageSection } from '../../shared/types';
 import { LANGUAGE_META, resolveBackendBaseUrl } from '../../shared/voiceClient';
+import { useDemoMode } from '../../sidepanel/DemoModeContext';
 import { ReadAloudButton } from '../../sidepanel/ReadAloudButton';
 import { VoiceInputButton } from '../../sidepanel/VoiceInputButton';
 
@@ -253,6 +254,7 @@ export const DiscoveryPanel: React.FC<DiscoveryPanelProps> = ({
   onConsumeIncomingQuery,
   onLayerChange,
 }) => {
+  const { demoMode } = useDemoMode();
   const [query, setQuery] = useState('');
   const [followLinks, setFollowLinks] = useState(true);
   const [voiceStatus, setVoiceStatus] = useState<string | null>(null);
@@ -670,17 +672,17 @@ export const DiscoveryPanel: React.FC<DiscoveryPanelProps> = ({
     <div className="space-y-3.5">
       <form
         onSubmit={handleFormSubmit}
-        className="rounded-2xl border border-[#E2E8F0] bg-white p-4 shadow-xs space-y-3"
+        className="rounded-2xl border border-[#E2E8F0] bg-white p-4 surfie-card space-y-3"
       >
         <div className="flex items-start justify-between gap-2">
           <div>
             <div className="flex items-center gap-1.5">
-              <h2 className="text-sm font-bold text-[#1E1B4B]">Smart Navigate</h2>
-              <span className="rounded-full bg-[#F3F0FF] border border-[#DDD6FE] px-2 py-0.5 text-[9px] font-bold text-[#331E6D]">
+              <h2 className="font-display text-[16px] font-extrabold text-[#0F172A]">Smart Navigate</h2>
+              <span className="rounded-full bg-[#EFF6FF] border border-[#BFDBFE] px-2 py-0.5 text-[10px] font-bold text-[#0284C7]">
                 Site-Wide AI
               </span>
             </div>
-            <p className="text-[11px] text-[#64748B] mt-1 leading-relaxed">
+            <p className="text-[12.5px] text-[#475569] mt-1 leading-relaxed">
               Searches this page &amp; navigable links, follows pages to find answers, and spotlights matches.
             </p>
           </div>
@@ -691,13 +693,13 @@ export const DiscoveryPanel: React.FC<DiscoveryPanelProps> = ({
         <div className="space-y-1">
           <div className="flex items-center gap-1.5">
             <div className="relative flex-1">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#94A3B8]" />
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
               <input
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={langMeta.placeholder}
-                className="w-full rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] pl-8 pr-3 py-1.5 text-xs text-[#1E1B4B] placeholder:text-[#94A3B8] focus:border-[#331E6D] focus:bg-white focus:outline-none"
+                className="w-full rounded-xl border border-[#E2E8F0] bg-[#F4F7FB] pl-9 pr-3 py-2 text-[13px] text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:bg-white focus:outline-none"
               />
             </div>
             <VoiceInputButton
@@ -708,7 +710,7 @@ export const DiscoveryPanel: React.FC<DiscoveryPanelProps> = ({
             />
           </div>
           {voiceStatus && (
-            <p className="text-[10px] font-medium text-[#331E6D] px-1 truncate">{voiceStatus}</p>
+            <p className="text-[10px] font-medium text-[#0284C7] px-1 truncate">{voiceStatus}</p>
           )}
         </div>
 
@@ -719,10 +721,10 @@ export const DiscoveryPanel: React.FC<DiscoveryPanelProps> = ({
               type="checkbox"
               checked={followLinks}
               onChange={(e) => setFollowLinks(e.target.checked)}
-              className="h-3.5 w-3.5 rounded border-[#CBD5E1] accent-[#331E6D]"
+              className="h-3.5 w-3.5 rounded border-[#CBD5E1] accent-[#2563EB]"
             />
             <span className="inline-flex items-center gap-1">
-              <Compass className="h-3 w-3 text-[#331E6D]" />
+              <Compass className="h-3 w-3 text-[#2563EB]" />
               Follow navigable links
             </span>
           </label>
@@ -745,7 +747,7 @@ export const DiscoveryPanel: React.FC<DiscoveryPanelProps> = ({
                   setQuery(chip);
                   void executeNavigate(chip);
                 }}
-                className="rounded-full border border-[#E2E8F0] bg-[#F8F9FC] px-2.5 py-1 text-[10px] font-semibold text-[#475569] hover:border-[#331E6D]/40 hover:bg-[#F3F0FF] hover:text-[#331E6D] cursor-pointer"
+                className="rounded-full border border-[#E2E8F0] bg-[#F4F7FB] px-2.5 py-1 text-[10px] font-semibold text-[#475569] hover:border-[#0EA5E9]/60 hover:bg-[#EFF6FF] hover:text-[#0284C7] cursor-pointer"
               >
                 {chip}
               </button>
@@ -757,7 +759,7 @@ export const DiscoveryPanel: React.FC<DiscoveryPanelProps> = ({
           <button
             type="submit"
             disabled={loading || navigatingUrl !== null}
-            className="pp-cta-gradient flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold text-white shadow-sm cursor-pointer disabled:opacity-65"
+            className="pp-cta-gradient flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-[13px] font-bold text-white cursor-pointer disabled:opacity-65"
           >
             {loading ? (
               <>
@@ -775,22 +777,22 @@ export const DiscoveryPanel: React.FC<DiscoveryPanelProps> = ({
           <button
             type="button"
             onClick={() => void handleClearOverlay()}
-            className="inline-flex items-center gap-1 rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] px-3 py-2 text-xs font-semibold text-[#475569] hover:bg-[#F1F5F9] cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-xl border border-[#E2E8F0] bg-[#F4F7FB] px-3 py-2 text-xs font-semibold text-[#475569] hover:bg-[#E2E8F0]/50 cursor-pointer"
           >
             <Eraser className="h-3.5 w-3.5" />
             Clear
           </button>
         </div>
 
-        {offlineNotice && (
-          <div className="flex items-start gap-2 rounded-xl border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2 text-[11px] font-medium text-[#B45309]">
+        {demoMode && offlineNotice && (
+          <div className="flex items-start gap-2 rounded-xl border border-[#FDE68A] bg-[#FEF3C7] px-3 py-2 text-[11px] font-medium text-[#D97706]">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
             <span>{offlineNotice}</span>
           </div>
         )}
 
         {errorMessage && (
-          <div className="flex items-start gap-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-[11px] font-semibold text-[#B91C1C]">
+          <div className="flex items-start gap-2 rounded-xl border border-[#FECACA] bg-[#FEE2E2] px-3 py-2 text-[11px] font-semibold text-[#DC2626]">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
             <span>{errorMessage}</span>
           </div>
@@ -799,23 +801,23 @@ export const DiscoveryPanel: React.FC<DiscoveryPanelProps> = ({
 
       {/* Summary & Results */}
       {summary && (
-        <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4 shadow-xs space-y-3">
+        <div className="surfie-animate-in rounded-2xl border border-[#E2E8F0] bg-white p-4 surfie-card space-y-3">
           <div className="flex items-start justify-between gap-2">
             <div className="space-y-1 min-w-0">
               <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="text-xs font-bold text-[#1E1B4B]">Answer</span>
+                <span className="text-xs font-bold text-[#0F172A]">Answer</span>
                 {pagesChecked > 1 && (
                   <span className="rounded-full bg-[#ECFDF5] border border-[#A7F3D0] px-2 py-0.5 text-[9px] font-bold text-[#059669]">
                     Checked {pagesChecked} pages
                   </span>
                 )}
-                {poweredBy && (
+                {demoMode && poweredBy && (
                   <span className="rounded-full bg-[#F1F5F9] px-2 py-0.5 text-[9px] font-bold text-[#475569]">
                     {poweredBy}
                   </span>
                 )}
               </div>
-              <p className="text-xs text-[#334155] leading-relaxed">{summary}</p>
+              <p className="text-xs text-[#475569] leading-relaxed">{summary}</p>
             </div>
             <ReadAloudButton text={summary} language={language} compact />
           </div>
@@ -823,7 +825,7 @@ export const DiscoveryPanel: React.FC<DiscoveryPanelProps> = ({
           {/* Destination Linked Pages */}
           {linkedResults.length > 0 && (
             <div className="space-y-2 pt-1">
-              <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#331E6D]">
+              <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#0284C7]">
                 <Link2 className="h-3.5 w-3.5" />
                 <span>Found on Linked Pages</span>
               </div>
@@ -833,16 +835,16 @@ export const DiscoveryPanel: React.FC<DiscoveryPanelProps> = ({
                 return (
                   <div
                     key={`${item.url}-${idx}`}
-                    className="rounded-xl border border-[#DDD6FE] bg-[#F8F7FF] p-3 space-y-2"
+                    className="rounded-xl border border-[#BFDBFE] bg-[#F0F9FF]/60 p-3 space-y-2"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 space-y-0.5">
                         {item.hop_path && item.hop_path.length > 0 && (
-                          <div className="text-[9px] font-bold text-[#6D28D9] uppercase tracking-wide truncate">
+                          <div className="text-[9px] font-bold text-[#0284C7] uppercase tracking-wide truncate">
                             {item.hop_path.join(' › ')}
                           </div>
                         )}
-                        <div className="text-xs font-bold text-[#1E1B4B] truncate">
+                        <div className="text-xs font-bold text-[#0F172A] truncate">
                           {item.title}
                         </div>
                         <div className="font-mono text-[10px] text-[#64748B] truncate">
@@ -856,7 +858,7 @@ export const DiscoveryPanel: React.FC<DiscoveryPanelProps> = ({
                       />
                     </div>
 
-                    <div className="text-[11px] font-semibold text-[#331E6D]">{item.reason}</div>
+                    <div className="text-[11px] font-semibold text-[#2563EB]">{item.reason}</div>
                     <p className="text-[11px] text-[#475569] leading-snug line-clamp-3">
                       {item.snippet}
                     </p>
@@ -866,7 +868,7 @@ export const DiscoveryPanel: React.FC<DiscoveryPanelProps> = ({
                         type="button"
                         disabled={navigatingUrl !== null || loading}
                         onClick={() => void handleGoAndSpotlight(item)}
-                        className="pp-cta-gradient flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-bold text-white shadow-2xs cursor-pointer disabled:opacity-65"
+                        className="pp-cta-gradient flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-bold text-white cursor-pointer disabled:opacity-65"
                       >
                         {isJumping ? (
                           <>
@@ -892,7 +894,7 @@ export const DiscoveryPanel: React.FC<DiscoveryPanelProps> = ({
                             )
                           }
                           title="Highlight this link on the current page"
-                          className="inline-flex items-center gap-1 rounded-lg border border-[#DDD6FE] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#331E6D] hover:bg-[#EDE9FE] cursor-pointer"
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#BFDBFE] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#0284C7] hover:bg-[#EFF6FF] cursor-pointer"
                         >
                           <Crosshair className="h-3 w-3" />
                           Show link here
@@ -908,12 +910,12 @@ export const DiscoveryPanel: React.FC<DiscoveryPanelProps> = ({
           {/* Current-Page Spotlight Matches */}
           {matches.length > 0 && (
             <div className="space-y-2.5 pt-1">
-              <div className="flex items-center justify-between gap-2 rounded-xl border border-[#DDD6FE] bg-[#F3F0FF] px-3 py-2">
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-3 py-2">
                 <div className="flex items-center gap-2 min-w-0">
-                  <span className="rounded-full bg-[#331E6D] px-2.5 py-0.5 text-[10px] font-bold text-white shrink-0">
+                  <span className="rounded-full bg-[#2563EB] px-2.5 py-0.5 text-[10px] font-bold text-white shrink-0">
                     {activeIndex + 1} of {matches.length}
                   </span>
-                  <span className="text-[11px] font-semibold text-[#331E6D] truncate">
+                  <span className="text-[11px] font-semibold text-[#0284C7] truncate">
                     {spotlightActive ? 'Spotlight active' : 'Spotlight dismissed'}
                   </span>
                 </div>
@@ -924,7 +926,7 @@ export const DiscoveryPanel: React.FC<DiscoveryPanelProps> = ({
                     onClick={() => void handleStep('prev')}
                     disabled={matches.length < 2}
                     title="Previous match"
-                    className="inline-flex items-center gap-0.5 rounded-lg border border-[#DDD6FE] bg-white px-2 py-1 text-[11px] font-bold text-[#331E6D] hover:bg-[#EDE9FE] disabled:opacity-45 cursor-pointer"
+                    className="inline-flex items-center gap-0.5 rounded-lg border border-[#BFDBFE] bg-white px-2 py-1 text-[11px] font-bold text-[#2563EB] hover:bg-[#EFF6FF] disabled:opacity-45 cursor-pointer"
                   >
                     <ChevronLeft className="h-3.5 w-3.5" />
                     Prev
@@ -934,7 +936,7 @@ export const DiscoveryPanel: React.FC<DiscoveryPanelProps> = ({
                     onClick={() => void handleStep('next')}
                     disabled={matches.length < 2}
                     title="Next match"
-                    className="inline-flex items-center gap-0.5 rounded-lg border border-[#DDD6FE] bg-white px-2 py-1 text-[11px] font-bold text-[#331E6D] hover:bg-[#EDE9FE] disabled:opacity-45 cursor-pointer"
+                    className="inline-flex items-center gap-0.5 rounded-lg border border-[#BFDBFE] bg-white px-2 py-1 text-[11px] font-bold text-[#2563EB] hover:bg-[#EFF6FF] disabled:opacity-45 cursor-pointer"
                   >
                     Next
                     <ChevronRight className="h-3.5 w-3.5" />
@@ -955,11 +957,10 @@ export const DiscoveryPanel: React.FC<DiscoveryPanelProps> = ({
                   return (
                     <div
                       key={`${match.selector}-${idx}`}
-                      className={`rounded-xl border p-2.5 transition-colors space-y-1.5 ${
-                        isActive
-                          ? 'border-[#331E6D] bg-[#F3F0FF]/75 shadow-2xs'
-                          : 'border-[#E2E8F0] bg-[#F8F9FC] hover:border-[#331E6D]/40 hover:bg-white'
-                      }`}
+                      className={`surfie-interactive-card rounded-xl border p-2.5 space-y-1.5 ${isActive
+                        ? 'border-[#2563EB] bg-[#EFF6FF]'
+                        : 'border-[#E2E8F0] bg-[#F4F7FB] hover:border-[#7DD3FC] hover:bg-white'
+                        }`}
                     >
                       <button
                         type="button"
@@ -968,14 +969,13 @@ export const DiscoveryPanel: React.FC<DiscoveryPanelProps> = ({
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span
-                            className={`text-[11px] font-bold ${
-                              isActive ? 'text-[#331E6D]' : 'text-[#1E1B4B]'
-                            }`}
+                            className={`text-[11px] font-bold ${isActive ? 'text-[#2563EB]' : 'text-[#0F172A]'
+                              }`}
                           >
                             {idx + 1}. {match.reason}
                           </span>
                           {isActive && (
-                            <span className="rounded-full bg-[#331E6D] px-1.5 py-0.5 text-[9px] font-bold text-white shrink-0">
+                            <span className="rounded-full bg-[#2563EB] px-1.5 py-0.5 text-[9px] font-bold text-white shrink-0">
                               Active
                             </span>
                           )}
@@ -990,7 +990,7 @@ export const DiscoveryPanel: React.FC<DiscoveryPanelProps> = ({
                           type="button"
                           disabled={loading}
                           onClick={() => void handleClickAndScan(match)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-[#DDD6FE] bg-white px-2.5 py-1 text-[10px] font-bold text-[#331E6D] hover:bg-[#EDE9FE] cursor-pointer"
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#BFDBFE] bg-white px-2.5 py-1 text-[10px] font-bold text-[#0284C7] hover:bg-[#EFF6FF] cursor-pointer"
                         >
                           <MousePointerClick className="h-3 w-3" />
                           Click &amp; Scan
@@ -1011,7 +1011,7 @@ export const DiscoveryPanel: React.FC<DiscoveryPanelProps> = ({
                               needs_browser_visit: true,
                             })
                           }
-                          className="inline-flex items-center gap-1 rounded-lg border border-[#DDD6FE] bg-white px-2.5 py-1 text-[10px] font-bold text-[#331E6D] hover:bg-[#EDE9FE] cursor-pointer"
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#BFDBFE] bg-white px-2.5 py-1 text-[10px] font-bold text-[#0284C7] hover:bg-[#EFF6FF] cursor-pointer"
                         >
                           <ArrowUpRight className="h-3 w-3" />
                           Go &amp; Scan
@@ -1025,7 +1025,7 @@ export const DiscoveryPanel: React.FC<DiscoveryPanelProps> = ({
           )}
 
           {matches.length === 0 && linkedResults.length === 0 && (
-            <div className="rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] px-3 py-2.5 text-[11px] text-[#64748B]">
+            <div className="rounded-xl border border-[#E2E8F0] bg-[#F4F7FB] px-3 py-2.5 text-[11px] text-[#64748B]">
               No matching sections or links were found on this site. Try a broader phrase or different wording.
             </div>
           )}
@@ -1033,14 +1033,14 @@ export const DiscoveryPanel: React.FC<DiscoveryPanelProps> = ({
       )}
 
       {pageMeta && (
-        <div className="rounded-2xl border border-[#E2E8F0] bg-white p-3.5 shadow-xs space-y-1.5">
+        <div className="rounded-2xl border border-[#E2E8F0] bg-white p-3.5 surfie-card space-y-1.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1E1B4B]">
-              <Globe className="h-3.5 w-3.5 text-[#331E6D]" />
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0F172A]">
+              <Globe className="h-3.5 w-3.5 text-[#0284C7]" />
               Scanned Page
             </span>
             <div className="flex items-center gap-1">
-              <span className="rounded-full bg-[#F3F0FF] px-2 py-0.5 text-[10px] font-bold text-[#331E6D]">
+              <span className="rounded-full bg-[#EFF6FF] border border-[#BFDBFE] px-2 py-0.5 text-[10px] font-bold text-[#0284C7]">
                 {pageMeta.sectionCount} sections
               </span>
               <span className="rounded-full bg-[#F1F5F9] px-2 py-0.5 text-[10px] font-bold text-[#475569]">
@@ -1048,7 +1048,7 @@ export const DiscoveryPanel: React.FC<DiscoveryPanelProps> = ({
               </span>
             </div>
           </div>
-          <div className="text-xs font-semibold text-[#1E1B4B] truncate">{pageMeta.title}</div>
+          <div className="text-xs font-semibold text-[#0F172A] truncate">{pageMeta.title}</div>
           <div className="font-mono text-[10px] text-[#64748B] truncate">{pageMeta.url}</div>
         </div>
       )}

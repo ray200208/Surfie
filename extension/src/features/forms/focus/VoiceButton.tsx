@@ -31,7 +31,7 @@ export default function VoiceButton({
         id="focus-language"
         value={language}
         onChange={(event) => onLanguageChange(event.target.value as LanguageCode)}
-        className="h-8 rounded-lg border border-[#E2E8F0] bg-white px-2 text-[10px] font-semibold text-[#475569] outline-none focus:border-[#331E6D] focus:ring-2 focus:ring-[#331E6D]/20"
+        className="h-8 rounded-lg border border-[#E2E8F0] bg-white px-2 text-[10px] font-semibold text-[#475569] outline-none focus:border-[#2563EB] focus:ring-2 focus:ring-[#0EA5E9]/20"
       >
         {FOCUS_LANGUAGES.map((item) => (
           <option key={item.code} value={item.code}>

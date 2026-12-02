@@ -21,13 +21,13 @@ export default function ReviewCard({ items, onEdit, onBack, onConfirm }: ReviewC
   }, []);
 
   return (
-    <section className="space-y-3.5 rounded-xl border border-[#E2E8F0] bg-white p-4 text-[#1E1B4B] shadow-sm">
+    <section className="space-y-3.5 rounded-2xl border border-[#E2E8F0] bg-white p-4 text-[#0F172A] surfie-card">
       <div
         role="status"
         className={`flex items-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-semibold ${
           submitAllowed
             ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#059669]'
-            : 'border-[#FDE68A] bg-[#FFFBEB] text-[#D97706]'
+            : 'border-[#FDE68A] bg-[#FEF3C7] text-[#D97706]'
         }`}
       >
         {submitAllowed ? (
@@ -42,7 +42,7 @@ export default function ReviewCard({ items, onEdit, onBack, onConfirm }: ReviewC
         </span>
       </div>
 
-      <h3 ref={headingRef} tabIndex={-1} className="text-sm font-bold text-[#1E1B4B] focus:outline-none">
+      <h3 ref={headingRef} tabIndex={-1} className="font-display text-[15px] font-extrabold text-[#0F172A] focus:outline-none">
         Review your answers
       </h3>
 
@@ -52,13 +52,13 @@ export default function ReviewCard({ items, onEdit, onBack, onConfirm }: ReviewC
             key={item.fieldId}
             className={`rounded-xl border p-3 transition-colors ${
               item.missing && !item.sensitive
-                ? 'border-[#FDE68A] bg-[#FFFBEB]'
-                : 'border-[#E2E8F0] bg-[#F8F9FC]/60'
+                ? 'border-[#FDE68A] bg-[#FEF3C7]/70'
+                : 'border-[#E2E8F0] bg-[#F4F7FB]'
             }`}
           >
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
-                <p className={`text-xs font-bold ${item.missing && !item.sensitive ? 'text-[#D97706]' : 'text-[#1E1B4B]'}`}>
+                <p className={`text-xs font-bold ${item.missing && !item.sensitive ? 'text-[#D97706]' : 'text-[#0F172A]'}`}>
                   {item.label}
                 </p>
                 <p className="mt-1 break-words text-xs text-[#475569]">
@@ -76,7 +76,7 @@ export default function ReviewCard({ items, onEdit, onBack, onConfirm }: ReviewC
                   <button
                     type="button"
                     onClick={() => onEdit(item.fieldId)}
-                    className="rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[10px] font-bold text-[#331E6D] transition hover:border-[#331E6D]/40 hover:bg-[#F3F0FF] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40"
+                    className="rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[10px] font-bold text-[#2563EB] transition hover:border-[#0EA5E9]/50 hover:bg-[#EFF6FF] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]/40"
                   >
                     {item.missing ? 'Add' : 'Edit'}
                   </button>
@@ -102,7 +102,7 @@ export default function ReviewCard({ items, onEdit, onBack, onConfirm }: ReviewC
         <button
           type="button"
           onClick={onBack}
-          className="rounded-xl border border-[#E2E8F0] bg-white px-3.5 py-2 text-xs font-semibold text-[#475569] transition hover:bg-[#F8F9FC] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40"
+          className="rounded-xl border border-[#E2E8F0] bg-white px-3.5 py-2 text-xs font-semibold text-[#475569] transition hover:bg-[#F4F7FB] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]/40"
         >
           Back
         </button>
@@ -110,7 +110,7 @@ export default function ReviewCard({ items, onEdit, onBack, onConfirm }: ReviewC
           type="button"
           onClick={onConfirm}
           disabled={!submitAllowed}
-          className="pp-cta-gradient rounded-xl px-4 py-2 text-xs font-bold text-white shadow-sm transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/50 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+          className="pp-cta-gradient rounded-xl px-4 py-2 text-xs font-bold text-white transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]/50 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
         >
           Fill form on page
         </button>

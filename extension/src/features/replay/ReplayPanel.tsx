@@ -20,8 +20,9 @@ import {
   Clock,
 } from 'lucide-react';
 import { sendToActiveTab, type PandaMessage } from '../../shared/messages';
-import { getVaultState } from '../../shared/storage';
+import { DAILY_BRIEFING_ID, getVaultState } from '../../shared/storage';
 import type {
+  DailyBriefingData,
   ExecutionLayer,
   LanguageCode,
   ScheduleKind,
@@ -29,6 +30,8 @@ import type {
   WorkflowSchedule,
   WorkflowStep,
 } from '../../shared/types';
+import { useDemoMode } from '../../sidepanel/DemoModeContext';
+import { OceanWaveOrb } from '../../sidepanel/ListeningOrbOverlay';
 import { ReadAloudButton } from '../../sidepanel/ReadAloudButton';
 import { VoiceInputButton } from '../../sidepanel/VoiceInputButton';
 import {
@@ -52,6 +55,7 @@ import {
   openAppForExecution,
   focusTabWindow,
   restoreTabSnapshot,
+  runDailyBriefing,
   sendStepToTab,
   buildRecipe,
   isHighStakesStep,
@@ -64,9 +68,10 @@ import {
   setRecActive,
   watchRecBuffer,
   ensureStepPage,
+  ensureStartingTab,
+  deriveStartingUrl,
   sendStepWithRetry,
   getActiveTab,
-  pageKey,
 } from './replayEngine';
 
 interface ReplayPanelProps {
@@ -86,6 +91,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
   onLayerChange,
   onReplayingChange,
 }) => {
+  const { demoMode } = useDemoMode();
   const [quickVoiceStatus, setQuickVoiceStatus] = useState<string | null>(null);
   const [workflows, setWorkflows] = useState<WorkflowRecipe[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -138,10 +144,20 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
   const [schedDays, setSchedDays] = useState<number[]>([1, 5]);
   const [schedPrompt, setSchedPrompt] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [briefingLoading, setBriefingLoading] = useState(false);
+  const [briefing, setBriefing] = useState<DailyBriefingData | null>(null);
 
   const abortRef = useRef(false);
   const confirmResolverRef = useRef<((ok: boolean) => void) | null>(null);
+  const simulatedGateRef = useRef(false);
   const importInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!demoMode && simulatedGateRef.current) {
+      simulatedGateRef.current = false;
+      confirmResolverRef.current?.(false);
+    }
+  }, [demoMode]);
 
   useEffect(() => {
     onLayerChange('LAYER_B_CACHED');
@@ -280,6 +296,14 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
     setStepStatuses((prev) => prev.map((p, idx) => (idx === i ? s : p)));
 
   const handleStartReplay = async () => {
+    if (selectedId === DAILY_BRIEFING_ID) {
+      if (pendingTrigger && pendingTrigger.workflowId === DAILY_BRIEFING_ID) {
+        setPendingTrigger(null);
+        clearPendingTrigger();
+      }
+      await handleRunDailyBriefing();
+      return;
+    }
     const rawList = activeSteps;
     if (!rawList.length || isReplaying) return;
 
@@ -310,25 +334,6 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
       });
     }
 
-    // Validate starting URL before replay (stored on the workflow, not guessed)
-    const wf = workflows.find((w) => w.id === selectedId);
-    const firstStepUrl = selectedId === RECORDED_ID ? recordedStart ?? steps[0]?.url : wf?.startUrl ?? steps[0]?.url;
-    if (firstStepUrl) {
-      try {
-        const tab = await getActiveTab();
-        const currentUrl = tab?.url ?? '';
-        if (pageKey(currentUrl) !== pageKey(firstStepUrl)) {
-          setReplayResult({
-            ok: false,
-            msg: `Replay blocked. Expected starting URL: ${firstStepUrl} / Current URL: ${currentUrl}. Navigate to the starting page first, then replay.`,
-          });
-          return;
-        }
-      } catch (e) {
-        // ignore, continue
-      }
-    }
-
     if (pendingTrigger && pendingTrigger.workflowId === selectedId) {
       setPendingTrigger(null);
       clearPendingTrigger();
@@ -339,10 +344,34 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
     setReplayResult(null);
     setStepStatuses(steps.map(() => 'pending'));
 
-    // Removed duplicate initialization block
+    // Auto-navigate / open the workflow's starting URL when active tab is on an unrelated site
+    const wf = workflows.find((w) => w.id === selectedId);
+    const startingUrl = deriveStartingUrl(
+      wf,
+      selectedId === RECORDED_ID ? recordedStart : undefined,
+      steps[0]?.url
+    );
 
-    // Lock onto the starting tab so the user can freely switch tabs while replay continues.
-    let lockedTabId = (await getActiveTab())?.id;
+    let lockedTabId: number | undefined;
+    if (startingUrl) {
+      try {
+        lockedTabId = await ensureStartingTab(startingUrl, () => abortRef.current, setStatusNote);
+      } catch (err) {
+        setReplayResult({
+          ok: false,
+          msg: err instanceof Error ? err.message : `Unable to open ${startingUrl}.`,
+        });
+        setIsReplaying(false);
+        return;
+      }
+      if (abortRef.current) {
+        setReplayResult({ ok: false, msg: 'Replay aborted.' });
+        setIsReplaying(false);
+        return;
+      }
+    } else {
+      lockedTabId = (await getActiveTab())?.id;
+    }
 
     let failed = false;
     let finalSubmitConfirmed = false;
@@ -704,9 +733,72 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
     setSchedules(next);
   };
 
+  const handleRunDailyBriefing = async () => {
+    if (briefingLoading || isReplaying) return;
+    setBriefingLoading(true);
+    setIsReplaying(true);
+    setBriefing(null);
+    setReplayResult(null);
+    setStepStatuses(['pending', 'pending', 'pending']);
+    setStatusNote('Starting Daily Briefing in background…');
+    try {
+      const data = await runDailyBriefing((msg, stepIdx) => {
+        setStatusNote(msg);
+        if (stepIdx !== undefined) {
+          setActiveStepIndex(stepIdx);
+          setStepStatuses([0, 1, 2].map((i) => (i < stepIdx ? 'completed' : i === stepIdx ? 'running' : 'pending')));
+        }
+      });
+      setStepStatuses(['completed', 'completed', 'completed']);
+      setBriefing(data);
+      setStatusNote('Daily Briefing ready.');
+      setReplayResult({ ok: true, msg: 'Daily Briefing completed (3 steps).' });
+    } catch (err) {
+      setReplayResult({ ok: false, msg: err instanceof Error ? err.message : 'Daily Briefing failed.' });
+    }
+    setActiveStepIndex(null);
+    setIsReplaying(false);
+    setBriefingLoading(false);
+  };
+
   const handleAbort = () => {
     abortRef.current = true;
     confirmResolverRef.current?.(false);
+  };
+
+  const handlePreviewSafetyGate = () => {
+    if (isReplaying) return;
+    simulatedGateRef.current = true;
+    setReplayResult(null);
+    setPendingConfirm({
+      step: {
+        action: 'click',
+        selector: 'button[type="submit"]',
+        label: 'Confirm & Submit Order',
+      },
+      expectedLabel: 'Confirm & Submit Order',
+    });
+    confirmResolverRef.current = (ok) => {
+      simulatedGateRef.current = false;
+      confirmResolverRef.current = null;
+      setPendingConfirm(null);
+      setReplayResult(
+        ok
+          ? { ok: true, msg: 'Safety Gate Demo: Confirmation approved for final submit.' }
+          : { ok: false, msg: 'Safety Gate Demo: Action cancelled safely before clicking.' }
+      );
+    };
+  };
+
+  const handleSimulateTampering = () => {
+    if (isReplaying) return;
+    if (simulatedGateRef.current) {
+      confirmResolverRef.current?.(false);
+    }
+    setReplayResult({
+      ok: false,
+      msg: 'Safety Gate Aborted: Target button changed from "Submit" to "Confirm ₹9,999 Payment" before execution.',
+    });
   };
 
   const handleSave = async () => {
@@ -729,7 +821,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
   const statusIcon = (s: StepStatus | undefined) => {
     switch (s) {
       case 'running':
-        return <Loader2 className="h-3.5 w-3.5 text-[#331E6D] animate-spin" />;
+        return <Loader2 className="h-3.5 w-3.5 text-[#2563EB] animate-spin" />;
       case 'completed':
         return <CheckCircle2 className="h-3.5 w-3.5 text-[#059669]" />;
       case 'failed':
@@ -744,22 +836,51 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
   };
 
   const rowClass = (s: StepStatus | undefined, active: boolean) => {
-    if (s === 'failed') return 'border-[#FCA5A5] bg-[#FEF2F2]';
+    if (s === 'failed') return 'border-[#FECACA] bg-[#FEE2E2]';
     if (s === 'completed') return 'border-[#A7F3D0] bg-[#ECFDF5]/60';
-    if (s === 'awaiting') return 'border-[#FCD34D] bg-[#FFFBEB]';
-    if (active || s === 'running') return 'border-[#331E6D] bg-[#F3F0FF]/70';
-    return 'border-[#E2E8F0] bg-[#F8F9FC]';
+    if (s === 'awaiting') return 'border-[#FDE68A] bg-[#FEF3C7]';
+    if (active || s === 'running') return 'border-[#2563EB] bg-[#EFF6FF]';
+    return 'border-[#E2E8F0] bg-[#F4F7FB]';
   };
 
   return (
     <div className="space-y-3.5">
-      <div className="rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-xs space-y-3">
+      {demoMode && (
+        <div className="rounded-2xl border border-[#BAE6FD] bg-[#F0F9FF]/70 p-3 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-[#0284C7]">
+              Demo Helpers
+            </span>
+            <span className="text-[10px] text-[#64748B]">Safe UI previews</span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              disabled={isReplaying}
+              onClick={handlePreviewSafetyGate}
+              className="rounded-full border border-[#BFDBFE] bg-white px-2.5 py-1 text-[10px] font-bold text-[#0284C7] hover:bg-[#EFF6FF] cursor-pointer disabled:opacity-45"
+            >
+              Preview Safety Gate
+            </button>
+            <button
+              type="button"
+              disabled={isReplaying}
+              onClick={handleSimulateTampering}
+              className="rounded-full border border-[#FECACA] bg-white px-2.5 py-1 text-[10px] font-bold text-[#DC2626] hover:bg-[#FEE2E2] cursor-pointer disabled:opacity-45"
+            >
+              Simulate Tampering
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4 surfie-card space-y-3">
         <div className="flex items-start justify-between gap-2">
           <div>
-            <span className="text-[10px] font-bold uppercase tracking-wider text-[#331E6D]">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-[#0284C7]">
               Automated Tasks
             </span>
-            <h2 className="text-sm font-bold text-[#1E1B4B] mt-0.5">Saved Local Workflows</h2>
+            <h2 className="font-display text-[16px] font-extrabold text-[#0F172A] mt-0.5">Saved Local Workflows</h2>
           </div>
           <div className="flex items-center gap-1.5">
             <input
@@ -774,32 +895,32 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
               disabled={isReplaying}
               onClick={() => importInputRef.current?.click()}
               title="Import workflow JSON"
-              className="inline-flex items-center gap-1 rounded-full border border-[#E2E8F0] bg-[#F8F9FC] px-2 py-0.5 text-[10px] font-bold text-[#331E6D] hover:bg-[#F3F0FF] cursor-pointer disabled:opacity-40"
+              className="inline-flex items-center gap-1 rounded-full border border-[#E2E8F0] bg-[#F4F7FB] px-2.5 py-0.5 text-[10px] font-bold text-[#2563EB] hover:bg-[#EFF6FF] cursor-pointer disabled:opacity-40"
             >
               <Upload className="h-3 w-3" /> Import
             </button>
             <span className="inline-flex items-center gap-1 rounded-full bg-[#ECFDF5] border border-[#A7F3D0] px-2 py-0.5 text-[10px] font-bold text-[#059669]">
-              <Zap className="h-3 w-3" /> ₹0 Tokens
+              <Zap className="h-3 w-3" /> {demoMode ? '₹0 Tokens' : 'Local Replay'}
             </span>
           </div>
         </div>
 
-        <div className="rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] p-2.5 space-y-2">
+        <div className="rounded-xl border border-[#E2E8F0] bg-[#F4F7FB] p-2.5 space-y-2">
           <button
             type="button"
             onClick={() => setQuickOpen((v) => !v)}
-            className="w-full flex items-center justify-between text-[11px] font-bold text-[#331E6D] cursor-pointer"
+            className="w-full flex items-center justify-between text-[11px] font-bold text-[#2563EB] cursor-pointer"
           >
-            <span>Quick Send Message (Any App • 0 Recordings)</span>
+            <span>Quick Send Message (Any App)</span>
             <span className="text-[10px] text-[#64748B]">{quickOpen ? 'Hide' : 'Open'}</span>
           </button>
           {quickOpen && (
-            <div className="space-y-1.5 pt-1">
+            <div className="surfie-animate-in space-y-1.5 pt-1">
               <select
                 disabled={isReplaying}
                 value={quickApp}
                 onChange={(e) => setQuickApp(e.target.value as MessagingAppId)}
-                className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D]"
+                className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#0F172A] outline-none focus:border-[#2563EB]"
               >
                 {VISIBLE_QUICK_APPS.map((a) => (
                   <option key={a.id} value={a.id}>{a.label}</option>
@@ -811,7 +932,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                 value={quickTo}
                 onChange={(e) => setQuickTo(e.target.value)}
                 placeholder={quickApp === 'gmail' ? 'Recipient email (e.g. xyz@gmail.com)' : 'Recipient name (e.g. Madhu)'}
-                className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D]"
+                className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#0F172A] outline-none focus:border-[#2563EB]"
               />
               {quickApp === 'gmail' && (
                 <input
@@ -820,7 +941,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                   value={quickSubject}
                   onChange={(e) => setQuickSubject(e.target.value)}
                   placeholder="Subject (optional)"
-                  className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D]"
+                  className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#0F172A] outline-none focus:border-[#2563EB]"
                 />
               )}
               <div className="space-y-1">
@@ -831,7 +952,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                     value={quickMsg}
                     onChange={(e) => setQuickMsg(e.target.value)}
                     placeholder="Message (supports multiple lines / paragraphs)"
-                    className="flex-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D] resize-y"
+                    className="flex-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#0F172A] outline-none focus:border-[#2563EB] resize-y"
                   />
                   <VoiceInputButton
                     language={language}
@@ -841,7 +962,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                   />
                 </div>
                 {quickVoiceStatus && (
-                  <p className="text-[10px] font-medium text-[#331E6D] px-0.5 truncate">
+                  <p className="text-[10px] font-medium text-[#0284C7] px-0.5 truncate">
                     {quickVoiceStatus}
                   </p>
                 )}
@@ -852,7 +973,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                 value={quickFile}
                 onChange={(e) => setQuickFile(e.target.value)}
                 placeholder="Attach local file path (optional, e.g. C:\path\file.pdf)"
-                className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D]"
+                className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#0F172A] outline-none focus:border-[#2563EB]"
               />
               <div className="flex gap-1 rounded-lg bg-[#F1F5F9] p-0.5 text-[10px] font-semibold">
                 <button
@@ -860,7 +981,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                   disabled={isReplaying}
                   onClick={() => setRunMode('background')}
                   className={`flex-1 rounded-md py-1 cursor-pointer transition-all ${
-                    runMode === 'background' ? 'bg-white text-[#331E6D] shadow-xs font-bold' : 'text-[#475569]'
+                    runMode === 'background' ? 'bg-white text-[#2563EB] shadow-xs font-bold' : 'text-[#475569]'
                   }`}
                 >
                   Background (Multitask)
@@ -870,7 +991,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                   disabled={isReplaying}
                   onClick={() => setRunMode('current')}
                   className={`flex-1 rounded-md py-1 cursor-pointer transition-all ${
-                    runMode === 'current' ? 'bg-white text-[#331E6D] shadow-xs font-bold' : 'text-[#475569]'
+                    runMode === 'current' ? 'bg-white text-[#2563EB] shadow-xs font-bold' : 'text-[#475569]'
                   }`}
                 >
                   Current Tab
@@ -883,7 +1004,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                     disabled={isReplaying}
                     checked={restoreAfter}
                     onChange={(e) => setRestoreAfter(e.target.checked)}
-                    className="rounded border-[#CBD5E1]"
+                    className="rounded border-[#CBD5E1] accent-[#2563EB]"
                   />
                   <span>Return &amp; restore previous page (scroll, video time, drafts)</span>
                 </label>
@@ -892,7 +1013,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                 type="button"
                 disabled={isReplaying || !quickTo.trim() || (!quickMsg.trim() && !quickFile.trim())}
                 onClick={handleQuickSend}
-                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#331E6D] px-3 py-1.5 text-[11px] font-bold text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                className="pp-cta-gradient w-full inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-[11px] font-bold text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <Play className="h-3 w-3" /> Send via {MESSAGING_APPS.find((a) => a.id === quickApp)?.label}
               </button>
@@ -900,23 +1021,43 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={handleToggleRecording}
-          disabled={isReplaying}
-          className={`w-full inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold text-white shadow-sm cursor-pointer transition-all disabled:opacity-50 disabled:cursor-not-allowed ${recording ? 'bg-[#DC2626] hover:bg-[#B91C1C]' : 'pp-cta-gradient'
-            }`}
-        >
-          {recording ? (
-            <>
-              <Square className="h-3.5 w-3.5 fill-current" /> Stop Recording ({liveCount} captured)
-            </>
-          ) : (
-            <>
-              <CircleDot className="h-3.5 w-3.5" /> Record Steps on Active Tab
-            </>
-          )}
-        </button>
+        {recording ? (
+          <div className="rounded-2xl border border-[#BAE6FD] bg-gradient-to-r from-[#F0F9FF] via-[#E0F2FE]/80 to-white px-3.5 py-3 flex items-center justify-between gap-3 shadow-xs">
+            <div className="flex items-center gap-3 min-w-0">
+              <OceanWaveOrb size={44} mode="recording" />
+              <div className="min-w-0">
+                <div className="font-display text-[13.5px] font-bold text-[#0F172A] truncate">
+                  Recording workflow steps…
+                </div>
+                <div className="mt-1 inline-flex items-center gap-1.5 rounded-full border border-[#BAE6FD] bg-white/90 px-2.5 py-0.5 text-[11px] font-bold text-[#0F172A]">
+                  <span
+                    className="h-2 w-2 rounded-full bg-[#E11D48] inline-block"
+                    style={{ animation: 'surfieDotPulse 1.3s ease-in-out infinite' }}
+                  />
+                  <span>Recording • {liveCount} {liveCount === 1 ? 'step' : 'steps'}</span>
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleToggleRecording}
+              title="Stop Recording"
+              aria-label="Stop Recording"
+              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-2 border-[#E11D48]/60 bg-white text-[#E11D48] hover:bg-[#FFF1F2] hover:border-[#E11D48] cursor-pointer"
+            >
+              <Square className="h-3.5 w-3.5 fill-current" />
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={handleToggleRecording}
+            disabled={isReplaying}
+            className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-[13px] font-bold text-white cursor-pointer transition-all disabled:opacity-50 disabled:cursor-not-allowed pp-cta-gradient"
+          >
+            <CircleDot className="h-4 w-4" /> Record Steps on Active Tab
+          </button>
+        )}
 
         <div className="grid grid-cols-2 gap-1.5">
           <button
@@ -928,8 +1069,8 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
             }}
             className={`inline-flex items-center justify-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-bold cursor-pointer transition-all disabled:opacity-40 ${
               createSchedOpen
-                ? 'border-[#331E6D] bg-[#331E6D] text-white'
-                : 'border-[#E2E8F0] bg-[#F8F9FC] text-[#331E6D] hover:bg-[#F3F0FF]'
+                ? 'border-[#2563EB] bg-[#2563EB] text-white'
+                : 'border-[#E2E8F0] bg-[#F4F7FB] text-[#2563EB] hover:bg-[#EFF6FF]'
             }`}
           >
             <Clock className="h-3.5 w-3.5" /> Create Schedule
@@ -943,22 +1084,80 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
             }}
             className={`inline-flex items-center justify-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-bold cursor-pointer transition-all disabled:opacity-40 ${
               showSchedules
-                ? 'border-[#331E6D] bg-[#331E6D] text-white'
-                : 'border-[#E2E8F0] bg-[#F8F9FC] text-[#331E6D] hover:bg-[#F3F0FF]'
+                ? 'border-[#2563EB] bg-[#2563EB] text-white'
+                : 'border-[#E2E8F0] bg-[#F4F7FB] text-[#2563EB] hover:bg-[#EFF6FF]'
             }`}
           >
             <Clock className="h-3.5 w-3.5" /> Show Schedules ({schedules.length})
           </button>
         </div>
 
+        {briefing && (
+          <div className="surfie-card surfie-animate-in rounded-2xl border border-[#BFDBFE] bg-white p-3.5 space-y-2.5 text-[11px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-display font-bold text-[#0284C7] text-[12px]">Daily Briefing</span>
+              <div className="flex items-center gap-1.5">
+                <ReadAloudButton
+                  text={`Daily Briefing. Today's Schedule: ${
+                    briefing.schedule.length ? briefing.schedule.join('. ') : 'No events found for today.'
+                  } Weather Today: ${briefing.weather.replace(/\n+/g, '. ')} Assignment Deadlines: ${
+                    briefing.deadlines.length ? briefing.deadlines.join('. ') : 'No pending assignments found.'
+                  }`}
+                  language={language}
+                  compact
+                />
+                <button
+                  type="button"
+                  onClick={() => setBriefing(null)}
+                  className="text-[10px] font-semibold text-[#64748B] hover:text-[#0F172A] cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+            <div className="space-y-1">
+              <div className="font-bold text-[#0F172A]">1. Today&apos;s Schedule:</div>
+              {briefing.schedule.length ? (
+                <ul className="list-disc pl-4 text-[#475569] space-y-0.5">
+                  {briefing.schedule.map((item, idx) => (
+                    <li key={`cal-${idx}`}>{item}</li>
+                  ))}
+                </ul>
+              ) : (
+                <div className="text-[#64748B] pl-2">No events found for today.</div>
+              )}
+            </div>
+            <div className="space-y-1">
+              <div className="font-bold text-[#0F172A]">2. Weather Today:</div>
+              <ul className="list-disc pl-4 text-[#475569] space-y-0.5">
+                {briefing.weather.split('\n').filter(Boolean).map((line, idx) => (
+                  <li key={`w-${idx}`}>{line}</li>
+                ))}
+              </ul>
+            </div>
+            <div className="space-y-1">
+              <div className="font-bold text-[#0F172A]">3. Assignment Deadlines:</div>
+              {briefing.deadlines.length ? (
+                <ul className="list-disc pl-4 text-[#475569] space-y-0.5">
+                  {briefing.deadlines.map((item, idx) => (
+                    <li key={`dl-${idx}`}>{item}</li>
+                  ))}
+                </ul>
+              ) : (
+                <div className="text-[#64748B] pl-2">No pending assignments found.</div>
+              )}
+            </div>
+          </div>
+        )}
+
         {createSchedOpen && (
-          <div className="rounded-xl border border-[#331E6D]/30 bg-[#F3F0FF]/50 p-3 space-y-2">
+          <div className="surfie-animate-in rounded-xl border border-[#BFDBFE] bg-[#EFF6FF]/60 p-3 space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold text-[#331E6D]">Create Schedule</span>
+              <span className="text-[11px] font-bold text-[#0284C7]">Create Schedule</span>
               <button
                 type="button"
                 onClick={() => setCreateSchedOpen(false)}
-                className="text-[10px] text-[#64748B] hover:text-[#1E1B4B] cursor-pointer"
+                className="text-[10px] text-[#64748B] hover:text-[#0F172A] cursor-pointer"
               >
                 Close
               </button>
@@ -968,7 +1167,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                 type="button"
                 onClick={() => setSchedSource('recipe')}
                 className={`flex-1 rounded-md py-1 cursor-pointer ${
-                  schedSource === 'recipe' ? 'bg-[#331E6D] text-white font-bold' : 'text-[#475569]'
+                  schedSource === 'recipe' ? 'bg-[#2563EB] text-white font-bold' : 'text-[#475569]'
                 }`}
               >
                 Saved Workflow
@@ -977,7 +1176,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                 type="button"
                 onClick={() => setSchedSource('quick_send')}
                 className={`flex-1 rounded-md py-1 cursor-pointer ${
-                  schedSource === 'quick_send' ? 'bg-[#331E6D] text-white font-bold' : 'text-[#475569]'
+                  schedSource === 'quick_send' ? 'bg-[#2563EB] text-white font-bold' : 'text-[#475569]'
                 }`}
               >
                 Quick Send Message
@@ -992,7 +1191,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                   const w = workflows.find((x) => x.id === e.target.value);
                   if (w) setSchedPrompt(workflowHasEditableInputs(w));
                 }}
-                className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D]"
+                className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#0F172A] outline-none focus:border-[#2563EB]"
               >
                 {workflows.map((w) => (
                   <option key={w.id} value={w.id}>
@@ -1005,7 +1204,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                 <select
                   value={schedQuickApp}
                   onChange={(e) => setSchedQuickApp(e.target.value as MessagingAppId)}
-                  className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D]"
+                  className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#0F172A] outline-none focus:border-[#2563EB]"
                 >
                   {VISIBLE_QUICK_APPS.map((a) => (
                     <option key={a.id} value={a.id}>{a.label}</option>
@@ -1016,7 +1215,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                   value={schedQuickTo}
                   onChange={(e) => setSchedQuickTo(e.target.value)}
                   placeholder={schedQuickApp === 'gmail' ? 'Recipient email' : 'Recipient name'}
-                  className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D]"
+                  className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#0F172A] outline-none focus:border-[#2563EB]"
                 />
                 {schedQuickApp === 'gmail' && (
                   <input
@@ -1024,7 +1223,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                     value={schedQuickSubject}
                     onChange={(e) => setSchedQuickSubject(e.target.value)}
                     placeholder="Subject (optional)"
-                    className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D]"
+                    className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#0F172A] outline-none focus:border-[#2563EB]"
                   />
                 )}
                 <textarea
@@ -1032,14 +1231,14 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                   value={schedQuickMsg}
                   onChange={(e) => setSchedQuickMsg(e.target.value)}
                   placeholder="Message (leave blank if prompting at trigger time)"
-                  className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D] resize-y"
+                  className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#0F172A] outline-none focus:border-[#2563EB] resize-y"
                 />
                 <input
                   type="text"
                   value={schedQuickFile}
                   onChange={(e) => setSchedQuickFile(e.target.value)}
                   placeholder="Attach local file path (optional)"
-                  className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D]"
+                  className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#0F172A] outline-none focus:border-[#2563EB]"
                 />
               </div>
             )}
@@ -1051,7 +1250,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                   type="button"
                   onClick={() => setSchedKind(k)}
                   className={`flex-1 rounded-md py-1 cursor-pointer ${
-                    schedKind === k ? 'bg-[#331E6D] text-white font-bold' : 'text-[#475569]'
+                    schedKind === k ? 'bg-[#2563EB] text-white font-bold' : 'text-[#475569]'
                   }`}
                 >
                   {k === 'interval' ? 'Every HH:MM' : k === 'daily' ? 'Daily' : 'Weekly'}
@@ -1059,7 +1258,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
               ))}
             </div>
             {schedKind === 'interval' ? (
-              <div className="flex items-center gap-1.5 text-[11px] text-[#1E1B4B]">
+              <div className="flex items-center gap-1.5 text-[11px] text-[#0F172A]">
                 <span>Repeat every</span>
                 <input
                   type="number"
@@ -1068,7 +1267,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                   value={schedHours}
                   onChange={(e) => setSchedHours(e.target.value)}
                   placeholder="HH"
-                  className="w-12 rounded-lg border border-[#E2E8F0] bg-white px-2 py-1 text-center font-mono text-[11px] outline-none focus:border-[#331E6D]"
+                  className="w-12 rounded-lg border border-[#E2E8F0] bg-white px-2 py-1 text-center font-mono text-[11px] outline-none focus:border-[#2563EB]"
                 />
                 <span className="font-bold">:</span>
                 <input
@@ -1078,19 +1277,19 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                   value={schedMinutes}
                   onChange={(e) => setSchedMinutes(e.target.value)}
                   placeholder="MM"
-                  className="w-12 rounded-lg border border-[#E2E8F0] bg-white px-2 py-1 text-center font-mono text-[11px] outline-none focus:border-[#331E6D]"
+                  className="w-12 rounded-lg border border-[#E2E8F0] bg-white px-2 py-1 text-center font-mono text-[11px] outline-none focus:border-[#2563EB]"
                 />
                 <span className="text-[10px] text-[#64748B]">(hh : mm)</span>
               </div>
             ) : (
               <div className="space-y-1.5">
-                <label className="flex items-center gap-2 text-[11px] text-[#1E1B4B]">
+                <label className="flex items-center gap-2 text-[11px] text-[#0F172A]">
                   <span>Time</span>
                   <input
                     type="time"
                     value={schedTime}
                     onChange={(e) => setSchedTime(e.target.value)}
-                    className="rounded-lg border border-[#E2E8F0] bg-white px-2 py-1 text-[11px] outline-none focus:border-[#331E6D]"
+                    className="rounded-lg border border-[#E2E8F0] bg-white px-2 py-1 text-[11px] outline-none focus:border-[#2563EB]"
                   />
                 </label>
                 {schedKind === 'weekly' && (
@@ -1108,7 +1307,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                           }
                           className={`rounded-md px-2 py-0.5 text-[10px] font-semibold border cursor-pointer ${
                             active
-                              ? 'border-[#331E6D] bg-[#331E6D] text-white'
+                              ? 'border-[#2563EB] bg-[#2563EB] text-white'
                               : 'border-[#E2E8F0] bg-white text-[#475569]'
                           }`}
                         >
@@ -1125,6 +1324,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                 type="checkbox"
                 checked={schedPrompt}
                 onChange={(e) => setSchedPrompt(e.target.checked)}
+                className="accent-[#2563EB]"
               />
               <span>Prompt me for message / file at scheduled time (unchecked = auto-run in background)</span>
             </label>
@@ -1132,7 +1332,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
               type="button"
               disabled={schedSource === 'quick_send' ? !schedQuickTo.trim() : workflows.length === 0}
               onClick={handleSaveSchedule}
-              className="w-full rounded-lg bg-[#331E6D] py-1.5 text-[11px] font-bold text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              className="pp-cta-gradient w-full rounded-lg py-1.5 text-[11px] font-bold text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
               Save Schedule
             </button>
@@ -1140,15 +1340,15 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
         )}
 
         {showSchedules && (
-          <div className="rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] p-2.5 space-y-1.5">
+          <div className="surfie-animate-in rounded-xl border border-[#E2E8F0] bg-[#F4F7FB] p-2.5 space-y-1.5">
             <div className="flex items-center justify-between">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-[#331E6D]">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-[#0284C7]">
                 Saved Schedules ({schedules.length})
               </span>
               <button
                 type="button"
                 onClick={() => setShowSchedules(false)}
-                className="text-[10px] text-[#64748B] hover:text-[#1E1B4B] cursor-pointer"
+                className="text-[10px] text-[#64748B] hover:text-[#0F172A] cursor-pointer"
               >
                 Hide
               </button>
@@ -1162,14 +1362,14 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                   className="flex items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-[10px]"
                 >
                   <div className="min-w-0">
-                    <div className="font-bold text-[#1E1B4B] truncate">
+                    <div className="font-bold text-[#0F172A] truncate">
                       {sc.workflowName}
                     </div>
                     <div className="text-[#64748B]">
                       {sc.source === 'quick_send' ? 'Quick Send' : 'Workflow'} • {formatScheduleSummary(sc)} •{' '}
                       {sc.promptForInput ? 'Prompt' : 'Auto-BG'}
                     </div>
-                    <div className="mt-0.5 font-mono text-[10px] font-semibold text-[#331E6D]">
+                    <div className="mt-0.5 font-mono text-[10px] font-semibold text-[#2563EB]">
                       Next run in {formatCountdown(sc.nextRunAt, nowMs)}
                     </div>
                   </div>
@@ -1177,7 +1377,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                     type="button"
                     title="Remove schedule"
                     onClick={() => handleDeleteSchedule(sc.id)}
-                    className="rounded p-1 text-[#94A3B8] hover:bg-[#FEF2F2] hover:text-[#DC2626] cursor-pointer shrink-0"
+                    className="rounded p-1 text-[#94A3B8] hover:bg-[#FEE2E2] hover:text-[#DC2626] cursor-pointer shrink-0"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -1188,7 +1388,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
         )}
 
         {statusNote && (
-          <div className="rounded-lg border border-[#E2E8F0] bg-[#F8F9FC] px-3 py-2 text-[11px] font-medium text-[#331E6D]">
+          <div className="rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-3 py-2 text-[11px] font-medium text-[#0284C7]">
             {statusNote}
           </div>
         )}
@@ -1196,11 +1396,11 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
         {recordedSteps.length > 0 && !recording && (
           <div
             onClick={() => !isReplaying && setSelectedId(RECORDED_ID)}
-            className={`rounded-xl border p-3 space-y-2 cursor-pointer transition-all ${selectedId === RECORDED_ID ? 'border-[#331E6D] bg-[#F3F0FF]/50' : 'border-[#E2E8F0] bg-[#F8F9FC]'
+            className={`rounded-xl border p-3 space-y-2 cursor-pointer transition-all ${selectedId === RECORDED_ID ? 'border-[#2563EB] bg-[#EFF6FF]' : 'border-[#E2E8F0] bg-[#F4F7FB]'
               }`}
           >
             <div className="flex items-center justify-between">
-              <div className="text-xs font-bold text-[#1E1B4B]">Unsaved Recording</div>
+              <div className="text-xs font-bold text-[#0F172A]">Unsaved Recording</div>
               <span className="rounded-md bg-white border border-[#E2E8F0] px-1.5 py-0.5 text-[10px] font-semibold text-[#475569]">
                 {recordedSteps.length} steps
               </span>
@@ -1212,13 +1412,13 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                 onChange={(e) => setRecipeName(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && handleSave()}
                 placeholder="Workflow name, e.g. Search on Amazon"
-                className="flex-1 min-w-0 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D]"
+                className="flex-1 min-w-0 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-[11px] text-[#0F172A] outline-none focus:border-[#2563EB]"
               />
               <button
                 type="button"
                 onClick={handleSave}
                 disabled={!recipeName.trim()}
-                className="inline-flex items-center gap-1 rounded-lg bg-[#331E6D] px-2.5 py-1.5 text-[11px] font-bold text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                className="inline-flex items-center gap-1 rounded-lg bg-[#2563EB] px-2.5 py-1.5 text-[11px] font-bold text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <Save className="h-3 w-3" /> Save
               </button>
@@ -1248,19 +1448,19 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                 setDragOverIdx(null);
               }}
               onClick={() => !isReplaying && editingId !== wf.id && setSelectedId(wf.id)}
-              className={`rounded-xl border p-3 cursor-pointer transition-all ${
+              className={`surfie-interactive-card rounded-xl border p-3 cursor-pointer ${
                 dragOverIdx === idx && dragIdx !== idx
-                  ? 'border-[#331E6D] border-dashed bg-[#F3F0FF]/80'
+                  ? 'border-[#2563EB] border-dashed bg-[#EFF6FF]'
                   : selectedId === wf.id
-                    ? 'border-[#331E6D] bg-[#F3F0FF]/50'
-                    : 'border-[#E2E8F0] bg-[#F8F9FC]'
+                    ? 'border-[#2563EB] bg-[#EFF6FF]/75 shadow-sm'
+                    : 'border-[#E2E8F0] bg-[#F4F7FB] hover:bg-white hover:border-[#7DD3FC]'
               } ${dragIdx === idx ? 'opacity-50' : ''}`}
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0 flex-1">
                   <span
                     title="Drag to reorder"
-                    className="text-[#94A3B8] hover:text-[#331E6D] cursor-grab active:cursor-grabbing shrink-0"
+                    className="text-[#94A3B8] hover:text-[#2563EB] cursor-grab active:cursor-grabbing shrink-0"
                     onClick={(e) => e.stopPropagation()}
                   >
                     <GripVertical className="h-3.5 w-3.5" />
@@ -1277,7 +1477,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                           if (e.key === 'Escape') setEditingId(null);
                         }}
                         onBlur={() => handleRenameSave(wf)}
-                        className="flex-1 min-w-0 rounded border border-[#331E6D] bg-white px-1.5 py-0.5 text-xs font-bold text-[#1E1B4B] outline-none"
+                        className="flex-1 min-w-0 rounded border border-[#2563EB] bg-white px-1.5 py-0.5 text-xs font-bold text-[#0F172A] outline-none"
                       />
                       <button
                         type="button"
@@ -1290,7 +1490,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                       </button>
                     </div>
                   ) : (
-                    <div className="text-xs font-bold text-[#1E1B4B] truncate">{wf.name}</div>
+                    <div className="text-xs font-bold text-[#0F172A] truncate">{wf.name}</div>
                   )}
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
@@ -1306,7 +1506,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                       setEditingId(wf.id);
                       setEditingName(wf.name);
                     }}
-                    className="rounded-md p-1 text-[#94A3B8] hover:bg-[#F3F0FF] hover:text-[#331E6D] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    className="rounded-md p-1 text-[#94A3B8] hover:bg-[#EFF6FF] hover:text-[#2563EB] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <Pencil className="h-3.5 w-3.5" />
                   </button>
@@ -1318,7 +1518,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                       e.stopPropagation();
                       handleExportWorkflow(wf);
                     }}
-                    className="rounded-md p-1 text-[#94A3B8] hover:bg-[#F3F0FF] hover:text-[#331E6D] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    className="rounded-md p-1 text-[#94A3B8] hover:bg-[#EFF6FF] hover:text-[#2563EB] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <Download className="h-3.5 w-3.5" />
                   </button>
@@ -1330,7 +1530,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                       e.stopPropagation();
                       handleDelete(wf);
                     }}
-                    className="rounded-md p-1 text-[#94A3B8] hover:bg-[#FEF2F2] hover:text-[#DC2626] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    className="rounded-md p-1 text-[#94A3B8] hover:bg-[#FEE2E2] hover:text-[#DC2626] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -1342,9 +1542,9 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
         </div>
 
         {pendingTrigger && (
-          <div className="rounded-xl border border-[#FCD34D] bg-[#FFFBEB] p-2.5 space-y-1">
+          <div className="rounded-xl border border-[#FDE68A] bg-[#FEF3C7] p-2.5 space-y-1">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-bold text-[#92400E]">
+              <span className="text-[11px] font-bold text-[#D97706]">
                 Scheduled Run Due: {pendingTrigger.workflowName}
               </span>
               <button
@@ -1353,7 +1553,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                   setPendingTrigger(null);
                   clearPendingTrigger();
                 }}
-                className="text-[10px] font-semibold text-[#92400E] underline cursor-pointer"
+                className="text-[10px] font-semibold text-[#D97706] underline cursor-pointer"
               >
                 Dismiss
               </button>
@@ -1370,9 +1570,9 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
               Recording… {liveSteps.length} action(s)
             </div>
             {liveSteps.map((s, idx) => (
-              <div key={`live-${idx}`} className="flex items-center gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8F9FC] px-2.5 py-1.5 text-[10px]">
-                <span className="font-bold uppercase text-[#331E6D]">{s.action}</span>
-                <span className="text-[#1E1B4B] truncate">{s.label || s.selector}{s.value && s.action !== 'check' ? ` → ${s.value}` : ''}</span>
+              <div key={`live-${idx}`} className="flex items-center gap-2 rounded-lg border border-[#E2E8F0] bg-[#F4F7FB] px-2.5 py-1.5 text-[10px]">
+                <span className="font-bold uppercase text-[#2563EB]">{s.action}</span>
+                <span className="text-[#0F172A] truncate">{s.label || s.selector}{s.value && s.action !== 'check' ? ` → ${s.value}` : ''}</span>
               </div>
             ))}
           </div>
@@ -1432,8 +1632,8 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
           return (
             <div className="space-y-2">
               {selectedId !== QUICK_ID && (customizable.length > 0 || needsQuickUpload) && (
-                <div className="rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] p-2.5 space-y-2">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-[#331E6D]">
+                <div className="rounded-xl border border-[#E2E8F0] bg-[#F4F7FB] p-2.5 space-y-2">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-[#0284C7]">
                     Customize Before Replay
                   </div>
                   {customizable.map((item) => (
@@ -1448,7 +1648,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                             setStepOverrides((prev) => ({ ...prev, [item.idx]: e.target.value }))
                           }
                           placeholder="Enter text / paragraph to type…"
-                          className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D] disabled:opacity-60 resize-y"
+                          className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#0F172A] outline-none focus:border-[#2563EB] disabled:opacity-60 resize-y"
                         />
                       ) : (
                         <input
@@ -1463,7 +1663,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                               ? 'Local file path or file:// link, e.g. C:\\path\\to\\file.pdf'
                               : 'Enter target item / assignment / user name…'
                           }
-                          className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D] disabled:opacity-60"
+                          className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#0F172A] outline-none focus:border-[#2563EB] disabled:opacity-60"
                         />
                       )}
                     </label>
@@ -1479,7 +1679,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                         value={extraUploadPath}
                         onChange={(e) => setExtraUploadPath(e.target.value)}
                         placeholder="Paste local path or file:// link, e.g. C:\Users\...\lab.pdf"
-                        className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] outline-none focus:border-[#331E6D] disabled:opacity-60"
+                        className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#0F172A] outline-none focus:border-[#2563EB] disabled:opacity-60"
                       />
                     </label>
                   )}
@@ -1501,13 +1701,13 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                       )}`}
                     >
                       {statusIcon(st)}
-                      <span className="font-bold uppercase text-[#331E6D]">{s.action}</span>
-                      <span className="text-[#1E1B4B] truncate">
+                      <span className="font-bold uppercase text-[#2563EB]">{s.action}</span>
+                      <span className="text-[#0F172A] truncate">
                         {s.label || s.selector}
                         {s.action === 'fill' && (stepOverrides[idx] ?? s.value) ? `: ${stepOverrides[idx] ?? s.value}` : ''}
                       </span>
                       {isHighStakesStep(s) && (
-                        <span className="ml-auto rounded bg-[#FEF3C7] px-1 text-[9px] font-bold text-[#B45309]">
+                        <span className="ml-auto rounded bg-[#FEF3C7] px-1.5 py-0.5 text-[9px] font-bold text-[#D97706]">
                           GATED
                         </span>
                       )}
@@ -1520,12 +1720,12 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
         })()}
 
         {pendingConfirm && (
-          <div className="rounded-xl border border-[#FCD34D] bg-[#FFFBEB] p-3 space-y-2">
+          <div className="surfie-pop-in rounded-xl border border-[#FDE68A] bg-[#FEF3C7] p-3 space-y-2 shadow-sm">
             <div className="flex items-start justify-between gap-2 text-[11px] text-[#92400E]">
               <div className="flex items-start gap-2">
                 <AlertTriangle className="h-4 w-4 text-[#D97706] shrink-0 mt-0.5" />
                 <span>
-                  <strong>High-stakes action:</strong> “{pendingConfirm.expectedLabel}”. This may
+                  <strong>High-stakes action:</strong> &ldquo;{pendingConfirm.expectedLabel}&rdquo;. This may
                   submit data or place an order. Surfie will re-verify this button right before clicking.
                 </span>
               </div>
@@ -1556,23 +1756,15 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
 
         {replayResult && !isReplaying && (
           <div
-            className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[11px] font-medium ${replayResult.ok
-              ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#065F46]'
-              : 'border-[#FCA5A5] bg-[#FEF2F2] text-[#B91C1C]'
+            className={`surfie-animate-in flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[11px] font-medium ${replayResult.ok
+              ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#059669]'
+              : 'border-[#FECACA] bg-[#FEE2E2] text-[#DC2626]'
               }`}
           >
             <span className="min-w-0 flex-1">{replayResult.msg}</span>
             <ReadAloudButton text={replayResult.msg} language={language} compact />
           </div>
         )}
-
-        <div className="rounded-xl border border-[#A7F3D0] bg-[#ECFDF5]/60 p-3 flex items-start gap-2 text-[11px] text-[#065F46]">
-          <ShieldCheck className="h-4 w-4 text-[#059669] shrink-0 mt-0.5" />
-          <span>
-            <strong>Safety Gate Enforced:</strong> <code className="font-mono">REPLAY_STEP</code> skips passwords and
-            blocks final Submit clicks unless <code className="font-mono">confirmed: true</code>.
-          </span>
-        </div>
 
         {isReplaying ? (
           <button
@@ -1587,7 +1779,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
             type="button"
             onClick={handleStartReplay}
             disabled={!activeSteps.length || recording}
-            className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl pp-cta-gradient px-3 py-2 text-xs font-bold text-white shadow-sm cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl pp-cta-gradient px-3 py-2.5 text-[13px] font-bold text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Play className="h-3.5 w-3.5" /> Run Replay ({activeSteps.length} steps)
           </button>

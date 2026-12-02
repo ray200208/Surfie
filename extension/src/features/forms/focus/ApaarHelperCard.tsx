@@ -70,14 +70,14 @@ export default function ApaarHelperCard({ language = 'EN' }: ApaarHelperCardProp
   return (
     <aside
       aria-label={copy.title}
-      className="space-y-2.5 rounded-xl border border-[#DDD6FE] bg-[#F5F3FF]/70 p-3.5 text-[#1E1B4B]"
+      className="space-y-2.5 rounded-2xl border border-[#BFDBFE] bg-[#EFF6FF]/80 p-3.5 text-[#0F172A]"
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-start gap-2">
-          <HelpCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#331E6D]" />
+          <HelpCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#0284C7]" />
           <div>
-            <h3 className="text-xs font-bold text-[#1E1B4B]">{copy.title}</h3>
-            <span className="mt-1 inline-flex items-center gap-1 rounded-full border border-[#FDE68A] bg-[#FFFBEB] px-2 py-0.5 text-[10px] font-semibold text-[#D97706]">
+            <h3 className="text-xs font-bold text-[#0F172A]">{copy.title}</h3>
+            <span className="mt-1 inline-flex items-center gap-1 rounded-full border border-[#FDE68A] bg-[#FEF3C7] px-2 py-0.5 text-[10px] font-semibold text-[#D97706]">
               <Lock className="h-2.5 w-2.5" /> Private — Enter Yourself
             </span>
           </div>

@@ -2,9 +2,19 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Loader2, Mic, Square } from 'lucide-react';
 import type { LanguageCode } from '../shared/types';
 import { LANGUAGE_META, requestElevenLabsStt } from '../shared/voiceClient';
+import { ListeningOrbOverlay } from './ListeningOrbOverlay';
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  isFinal?: boolean;
+  [index: number]: SpeechRecognitionAlternativeLike;
+}
 
 interface SpeechRecognitionEventLike {
-  results: { [index: number]: { [index: number]: { transcript: string } } };
+  results: ArrayLike<SpeechRecognitionResultLike>;
 }
 
 interface SpeechRecognitionErrorEventLike {
@@ -27,6 +37,7 @@ interface VoiceInputButtonProps {
   onTranscript: (text: string) => void;
   onStatusChange?: (status: string | null) => void;
   compact?: boolean;
+  variant?: 'default' | 'primary';
   className?: string;
   title?: string;
 }
@@ -36,17 +47,6 @@ let sttFallbackUntil = 0;
 
 export function resetSttFallback(): void {
   sttFallbackUntil = 0;
-}
-
-function summarizeSttError(raw: string): string {
-  const lower = raw.toLowerCase();
-  if (lower.includes('elevenlabs_api_key')) return 'ELEVENLABS_API_KEY missing in backend/.env';
-  if (lower.includes('backend offline') || lower.includes('failed to fetch')) {
-    return 'Backend offline on port 8000';
-  }
-  if (lower.includes('401') || lower.includes('403')) return 'Invalid ElevenLabs API key';
-  if (lower.includes('429')) return 'ElevenLabs quota/rate limit reached';
-  return raw.slice(0, 72);
 }
 
 function pickRecorderMimeType(): string | undefined {
@@ -60,10 +60,12 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
   onTranscript,
   onStatusChange,
   compact = false,
+  variant = 'default',
   className = '',
   title,
 }) => {
   const [state, setState] = useState<'idle' | 'recording' | 'transcribing'>('idle');
+  const [liveTranscript, setLiveTranscript] = useState('');
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<BlobPart[]>([]);
@@ -129,18 +131,35 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
       const rec = new SpeechRec();
       const meta = LANGUAGE_META[language] ?? LANGUAGE_META.EN;
       rec.lang = meta.browserLocale;
-      rec.interimResults = false;
+      rec.interimResults = true;
       rec.maxAlternatives = 1;
+      setLiveTranscript('');
 
       rec.onresult = (event) => {
-        const transcript = (event.results?.[0]?.[0]?.transcript ?? '').trim();
-        if (transcript) {
-          onTranscript(transcript);
-          emitStatus(`Chrome voice (${meta.shortLabel}): "${transcript}"`, 3500);
+        const results = Array.from(event.results ?? []);
+        const combined = results
+          .map((item) => item?.[0]?.transcript ?? '')
+          .join(' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (combined) {
+          setLiveTranscript(combined);
+        }
+        const hasFinal = results.some((item) => item?.isFinal);
+        if (hasFinal && combined) {
+          onTranscript(combined);
+          emitStatus(`Heard (${meta.shortLabel}): "${combined}"`, 3500);
+          setLiveTranscript('');
+          try {
+            rec.stop();
+          } catch {
+            // ignore
+          }
         }
       };
       rec.onerror = (event) => {
         setState('idle');
+        setLiveTranscript('');
         const code = event?.error;
         if (code === 'not-allowed' || code === 'service-not-allowed') {
           emitStatus('Microphone permission denied in Chrome settings.', 4500);
@@ -150,14 +169,17 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
           emitStatus('Voice capture failed. Check your mic and try again.', 4000);
         }
       };
-      rec.onend = () => setState('idle');
+      rec.onend = () => {
+        setState('idle');
+        setLiveTranscript('');
+      };
       recognitionRef.current = rec;
       rec.start();
       setState('recording');
       emitStatus(
         fallbackNotice
           ? `${fallbackNotice} — Listening (${meta.name})…`
-          : `Browser voice (${meta.name})… tap stop when done`
+          : `Listening (${meta.name})… tap stop when done`
       );
     } catch {
       setState('idle');
@@ -216,17 +238,16 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
         }
 
         setState('transcribing');
-        emitStatus(`ElevenLabs STT (${meta.name})…`);
+        emitStatus(`Transcribing (${meta.name})…`);
         try {
           const result = await requestElevenLabsStt(blob, language);
           onTranscript(result.text);
-          emitStatus(`✓ ElevenLabs (${meta.shortLabel}): "${result.text}"`, 4000);
+          emitStatus(`Heard (${meta.shortLabel}): "${result.text}"`, 4000);
           setState('idle');
-        } catch (err) {
+        } catch {
           sttFallbackUntil = Date.now() + 45_000;
           setState('idle');
-          const reason = err instanceof Error ? summarizeSttError(err.message) : 'ElevenLabs unavailable';
-          emitStatus(`ElevenLabs skipped (${reason}). Tap mic again for Chrome voice.`, 5500);
+          emitStatus('Switching to browser voice — tap mic again.', 4500);
         }
       };
 
@@ -237,8 +258,9 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
       };
 
       recorder.start();
+      setLiveTranscript('');
       setState('recording');
-      emitStatus(`Recording for ElevenLabs (${meta.name})… tap stop`);
+      emitStatus(`Listening (${meta.name})… tap stop`);
     } catch (err) {
       cleanupMedia();
       const msg = err instanceof Error ? err.message.toLowerCase() : '';
@@ -252,47 +274,72 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
   };
 
   const meta = LANGUAGE_META[language] ?? LANGUAGE_META.EN;
+  const isPrimary = variant === 'primary';
+
+  const variantClasses = isPrimary
+    ? state === 'recording'
+      ? 'pp-cta-gradient border-transparent text-white surfie-mic-glow animate-pulse'
+      : state === 'transcribing'
+        ? 'pp-cta-gradient border-transparent text-white opacity-85'
+        : 'pp-cta-gradient border-transparent text-white hover:brightness-105'
+    : state === 'recording'
+      ? 'border-[#0EA5E9] bg-[#EFF6FF] text-[#0284C7] surfie-mic-glow animate-pulse'
+      : state === 'transcribing'
+        ? 'border-[#BFDBFE] bg-[#EFF6FF] text-[#2563EB]'
+        : 'border-[#E2E8F0] bg-white text-[#2563EB] hover:border-[#0EA5E9]/60 hover:bg-[#EFF6FF]';
+
+  const sizeClasses = isPrimary
+    ? compact
+      ? 'h-10 w-10 rounded-full'
+      : 'h-10 px-3.5 rounded-full text-xs font-bold'
+    : compact
+      ? 'h-8 w-8 rounded-xl'
+      : 'h-8 px-2.5 rounded-xl text-[11px] font-semibold';
 
   return (
-    <button
-      type="button"
-      onClick={() => void handleClick()}
-      disabled={state === 'transcribing'}
-      title={
-        title ??
-        (state === 'recording'
-          ? 'Stop recording'
-          : state === 'transcribing'
-            ? 'Transcribing…'
-            : `Voice input (${meta.name})`)
-      }
-      aria-label={
-        state === 'recording'
-          ? 'Stop voice recording'
-          : state === 'transcribing'
-            ? 'Transcribing voice'
-            : `Start voice input in ${meta.name}`
-      }
-      className={`inline-flex items-center justify-center gap-1 rounded-xl border transition-all cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40 disabled:opacity-60 ${
-        state === 'recording'
-          ? 'border-[#DC2626] bg-[#FEF2F2] text-[#DC2626] animate-pulse'
-          : state === 'transcribing'
-            ? 'border-[#331E6D]/30 bg-[#F3F0FF] text-[#331E6D]'
-            : 'border-[#E2E8F0] bg-[#F8F9FC] text-[#331E6D] hover:border-[#331E6D]/40 hover:bg-white'
-      } ${compact ? 'h-8 w-8' : 'h-8 px-2.5 text-[11px] font-semibold'} ${className}`}
-    >
-      {state === 'transcribing' ? (
-        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-      ) : state === 'recording' ? (
-        <Square className="h-3 w-3 fill-current" />
-      ) : (
-        <Mic className="h-3.5 w-3.5" />
-      )}
-      {!compact && (
-        <span>
-          {state === 'recording' ? 'Stop' : state === 'transcribing' ? 'Wait…' : 'Speak'}
-        </span>
-      )}
-    </button>
+    <>
+      <button
+        type="button"
+        onClick={() => void handleClick()}
+        disabled={state === 'transcribing'}
+        title={
+          title ??
+          (state === 'recording'
+            ? 'Stop recording'
+            : state === 'transcribing'
+              ? 'Transcribing…'
+              : `Voice input (${meta.name})`)
+        }
+        aria-label={
+          state === 'recording'
+            ? 'Stop voice recording'
+            : state === 'transcribing'
+              ? 'Transcribing voice'
+              : `Start voice input in ${meta.name}`
+        }
+        className={`inline-flex items-center justify-center gap-1 border transition-all cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]/40 disabled:opacity-60 ${variantClasses} ${sizeClasses} ${className}`}
+      >
+        {state === 'transcribing' ? (
+          <Loader2 className={isPrimary ? 'h-4 w-4 animate-spin' : 'h-3.5 w-3.5 animate-spin'} />
+        ) : state === 'recording' ? (
+          <Square className={isPrimary ? 'h-3.5 w-3.5 fill-current' : 'h-3 w-3 fill-current'} />
+        ) : (
+          <Mic className={isPrimary ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
+        )}
+        {!compact && (
+          <span>
+            {state === 'recording' ? 'Stop' : state === 'transcribing' ? 'Wait…' : 'Speak'}
+          </span>
+        )}
+      </button>
+
+      <ListeningOrbOverlay
+        open={state === 'recording' || state === 'transcribing'}
+        state={state === 'transcribing' ? 'transcribing' : 'recording'}
+        language={language}
+        liveText={liveTranscript}
+        onStop={() => void handleClick()}
+      />
+    </>
   );
 };

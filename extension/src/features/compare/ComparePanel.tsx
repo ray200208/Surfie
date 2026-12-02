@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import type { ExecutionLayer, LanguageCode } from '../../shared/types';
 import { LANGUAGE_META } from '../../shared/voiceClient';
+import { useDemoMode } from '../../sidepanel/DemoModeContext';
 import { ReadAloudButton } from '../../sidepanel/ReadAloudButton';
 import { VoiceInputButton } from '../../sidepanel/VoiceInputButton';
 import {
@@ -112,6 +113,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
   onLayerChange,
   onBusyChange,
 }) => {
+  const { demoMode } = useDemoMode();
   const [entryMode, setEntryMode] = useState<CompareEntryMode>('ask');
   const [flowStep, setFlowStep] = useState<CompareFlowStep>('input');
   const [voiceStatus, setVoiceStatus] = useState<string | null>(null);
@@ -580,55 +582,61 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
   );
 
   return (
-    <div className="space-y-3">
-      {/* Top Mode & Backend Telemetry Bar */}
-      <div className="rounded-2xl border border-[#E2E8F0] bg-white p-3.5 shadow-xs space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="inline-flex rounded-xl bg-[#F1F5F9] p-0.5 text-[11px] font-semibold">
-            <button
-              type="button"
-              onClick={() => {
-                if (entryMode === 'ask' && flowStep === 'whiteboard') {
-                  setFlowStep('input');
-                }
-                setEntryMode('ask');
-              }}
-              className={`rounded-lg px-2 py-1 transition-all cursor-pointer ${
-                entryMode === 'ask'
-                  ? 'bg-white text-[#331E6D] shadow-xs font-bold'
-                  : 'text-[#64748B] hover:text-[#1E1B4B]'
-              }`}
-            >
-              Ask &amp; Browse
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setEntryMode('tabs');
-                loadOpenTabs();
-              }}
-              className={`rounded-lg px-2 py-1 transition-all cursor-pointer ${
-                entryMode === 'tabs'
-                  ? 'bg-white text-[#331E6D] shadow-xs font-bold'
-                  : 'text-[#64748B] hover:text-[#1E1B4B]'
-              }`}
-            >
-              Open Tabs ({openTabs.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setEntryMode('history')}
-              className={`rounded-lg px-2 py-1 transition-all cursor-pointer ${
-                entryMode === 'history'
-                  ? 'bg-white text-[#331E6D] shadow-xs font-bold'
-                  : 'text-[#64748B] hover:text-[#1E1B4B]'
-              }`}
-            >
-              History ({history.length})
-            </button>
-          </div>
+    <div className="space-y-3.5">
+      {/* Clean Segmented Tabs: Ask | Open Tabs | History */}
+      <div className="rounded-2xl border border-[#E2E8F0] bg-white p-2 surfie-card">
+        <div className="grid grid-cols-3 gap-1 rounded-full bg-[#F1F5F9] p-1 text-[11px] font-semibold">
+          <button
+            type="button"
+            onClick={() => {
+              if (entryMode === 'ask' && flowStep === 'whiteboard') {
+                setFlowStep('input');
+              }
+              setEntryMode('ask');
+            }}
+            className={`rounded-full px-2 py-1.5 transition-all cursor-pointer ${
+              entryMode === 'ask'
+                ? 'bg-white text-[#2563EB] shadow-xs font-bold'
+                : 'text-[#64748B] hover:text-[#0F172A]'
+            }`}
+          >
+            Ask
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setEntryMode('tabs');
+              loadOpenTabs();
+            }}
+            className={`rounded-full px-2 py-1.5 transition-all cursor-pointer ${
+              entryMode === 'tabs'
+                ? 'bg-white text-[#2563EB] shadow-xs font-bold'
+                : 'text-[#64748B] hover:text-[#0F172A]'
+            }`}
+          >
+            Open Tabs ({openTabs.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setEntryMode('history')}
+            className={`rounded-full px-2 py-1.5 transition-all cursor-pointer ${
+              entryMode === 'history'
+                ? 'bg-white text-[#2563EB] shadow-xs font-bold'
+                : 'text-[#64748B] hover:text-[#0F172A]'
+            }`}
+          >
+            History ({history.length})
+          </button>
+        </div>
+      </div>
 
-          <div className="flex items-center gap-1">
+      {/* Demo Helpers (Hidden when Demo Mode is OFF) */}
+      {demoMode && (
+        <div className="rounded-2xl border border-[#BAE6FD] bg-[#F0F9FF]/70 p-3 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-[#0284C7]">
+              Demo Helpers
+            </span>
             <button
               type="button"
               onClick={() => setSettingsOpen((prev) => !prev)}
@@ -636,8 +644,8 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
                 health.online && health.geminiConfigured
                   ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#059669]'
                   : health.online
-                    ? 'border-[#FDE68A] bg-[#FFFBEB] text-[#D97706]'
-                    : 'border-[#E2E8F0] bg-[#F8F9FC] text-[#64748B]'
+                    ? 'border-[#FDE68A] bg-[#FEF3C7] text-[#D97706]'
+                    : 'border-[#E2E8F0] bg-white text-[#64748B]'
               }`}
               title="Configure FastAPI backend URL"
             >
@@ -650,85 +658,85 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
               <Settings2 className="h-2.5 w-2.5 opacity-75" />
             </button>
           </div>
-        </div>
 
-        {settingsOpen && (
-          <div className="rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] p-2.5 space-y-2 text-[11px]">
-            <div className="flex items-center justify-between font-bold text-[#1E1B4B]">
-              <span>FastAPI Backend URL</span>
-              <div className="flex items-center gap-2">
+          {settingsOpen && (
+            <div className="rounded-xl border border-[#E2E8F0] bg-white p-2.5 space-y-2 text-[11px]">
+              <div className="flex items-center justify-between font-bold text-[#0F172A]">
+                <span>FastAPI Backend URL</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={probingGemini}
+                    onClick={() => void handleProbeGemini()}
+                    className="inline-flex items-center gap-1 rounded-md border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-0.5 text-[10px] font-bold text-[#0284C7] hover:bg-[#DBEAFE] cursor-pointer disabled:opacity-50"
+                  >
+                    {probingGemini ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
+                    {probingGemini ? 'Testing...' : 'Test Live Gemini'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void refreshHealth(backendUrl)}
+                    className="inline-flex items-center gap-1 text-[10px] text-[#2563EB] cursor-pointer"
+                  >
+                    <RefreshCw className="h-3 w-3" /> Re-check
+                  </button>
+                </div>
+              </div>
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={backendUrlInput}
+                  onChange={(e) => setBackendUrlInput(e.target.value)}
+                  className="flex-1 rounded-lg border border-[#E2E8F0] bg-[#F4F7FB] px-2.5 py-1 font-mono text-[10px] focus:border-[#2563EB] focus:bg-white focus:outline-none"
+                />
                 <button
                   type="button"
-                  disabled={probingGemini}
-                  onClick={() => void handleProbeGemini()}
-                  className="inline-flex items-center gap-1 rounded-md border border-[#DDD6FE] bg-[#F3F0FF] px-2 py-0.5 text-[10px] font-bold text-[#331E6D] hover:bg-[#E9E3FF] cursor-pointer disabled:opacity-50"
+                  onClick={() => void handleSaveBackendUrl()}
+                  className="rounded-lg bg-[#2563EB] px-2.5 py-1 text-[10px] font-bold text-white cursor-pointer"
                 >
-                  {probingGemini ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
-                  {probingGemini ? 'Testing...' : 'Test Live Gemini'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void refreshHealth(backendUrl)}
-                  className="inline-flex items-center gap-1 text-[10px] text-[#331E6D] cursor-pointer"
-                >
-                  <RefreshCw className="h-3 w-3" /> Re-check
+                  Save
                 </button>
               </div>
+              {health.liveOk !== undefined && (
+                <div
+                  className={`rounded-lg border px-2.5 py-1.5 text-[10px] font-semibold ${
+                    health.liveOk
+                      ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#059669]'
+                      : 'border-[#FECACA] bg-[#FEE2E2] text-[#DC2626]'
+                  }`}
+                >
+                  {health.liveOk
+                    ? `Live Gemini OK • ${health.activeModel || health.fastModel} (${health.latencyMs ?? 0}ms)`
+                    : `Live Gemini failed: ${health.error || 'Unavailable'}`}
+                </div>
+              )}
+              <p className="text-[10px] text-[#64748B]">
+                Model chain: {health.fallbackModels?.join(' → ') || health.fastModel || 'gemini-3.6-flash'} • Serper Search:{' '}
+                <span className={health.serperConfigured ? 'font-bold text-[#059669]' : 'text-[#D97706]'}>
+                  {health.serperConfigured ? 'Configured' : 'Not set (using Gemini Search Grounding)'}
+                </span>
+              </p>
             </div>
-            <div className="flex gap-1.5">
-              <input
-                type="text"
-                value={backendUrlInput}
-                onChange={(e) => setBackendUrlInput(e.target.value)}
-                className="flex-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 font-mono text-[10px] focus:border-[#331E6D] focus:outline-none"
-              />
+          )}
+
+          {/* Quick 1-Click Demo Presets */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
+              Instant Demo:
+            </span>
+            {DEMO_SCENARIOS.map((preset) => (
               <button
+                key={preset.key}
                 type="button"
-                onClick={() => void handleSaveBackendUrl()}
-                className="rounded-lg bg-[#331E6D] px-2.5 py-1 text-[10px] font-bold text-white cursor-pointer"
+                onClick={() => void handleLoadDemo(preset.key)}
+                className="rounded-full border border-[#BFDBFE] bg-white px-2.5 py-0.5 text-[10px] font-semibold text-[#0284C7] hover:border-[#2563EB] hover:bg-[#EFF6FF] transition-all cursor-pointer"
               >
-                Save
+                {preset.shortLabel}
               </button>
-            </div>
-            {health.liveOk !== undefined && (
-              <div
-                className={`rounded-lg border px-2.5 py-1.5 text-[10px] font-semibold ${
-                  health.liveOk
-                    ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#059669]'
-                    : 'border-[#FECACA] bg-[#FEF2F2] text-[#DC2626]'
-                }`}
-              >
-                {health.liveOk
-                  ? `Live Gemini OK • ${health.activeModel || health.fastModel} (${health.latencyMs ?? 0}ms)`
-                  : `Live Gemini failed: ${health.error || 'Unavailable'}`}
-              </div>
-            )}
-            <p className="text-[10px] text-[#64748B]">
-              Model chain: {health.fallbackModels?.join(' → ') || health.fastModel || 'gemini-3.6-flash'} • Serper Search:{' '}
-              <span className={health.serperConfigured ? 'font-bold text-[#059669]' : 'text-[#D97706]'}>
-                {health.serperConfigured ? 'Configured' : 'Not set (using Gemini Search Grounding)'}
-              </span>
-            </p>
+            ))}
           </div>
-        )}
-
-        {/* Quick 1-Click Demo Presets */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
-            Instant Demo:
-          </span>
-          {DEMO_SCENARIOS.map((preset) => (
-            <button
-              key={preset.key}
-              type="button"
-              onClick={() => void handleLoadDemo(preset.key)}
-              className="rounded-full border border-[#E2E8F0] bg-[#F8F9FC] px-2.5 py-0.5 text-[10px] font-semibold text-[#331E6D] hover:border-[#331E6D] hover:bg-[#F3F0FF] transition-all cursor-pointer"
-            >
-              {preset.shortLabel}
-            </button>
-          ))}
         </div>
-      </div>
+      )}
 
       {fallbackNotice && (
         <div className="flex items-start justify-between gap-2 rounded-xl border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2 text-[11px] font-medium text-[#92400E]">
@@ -745,19 +753,19 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
 
       {/* ENTRY MODE: OPEN TABS PICKER */}
       {entryMode === 'tabs' && (
-        <div className="rounded-2xl border border-[#E2E8F0] bg-white p-3.5 shadow-xs space-y-3">
+        <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4 surfie-card space-y-3">
           <div className="flex items-start justify-between gap-2">
             <div>
-              <h2 className="text-sm font-bold text-[#1E1B4B]">Compare Open Tabs</h2>
+              <h2 className="text-sm font-bold text-[#0F172A]">Compare Open Tabs</h2>
               <p className="text-[11px] text-[#475569]">
-                Pick 2–5 open tabs to scan via Layer A/C and map onto the Visual Whiteboard.
+                Pick 2–5 open tabs to scan and map onto the Visual Whiteboard.
               </p>
             </div>
             <button
               type="button"
               onClick={loadOpenTabs}
               title="Refresh Open Tabs"
-              className="rounded-lg border border-[#E2E8F0] bg-[#F8F9FC] p-1.5 text-[#475569] hover:text-[#331E6D] cursor-pointer"
+              className="rounded-lg border border-[#E2E8F0] bg-[#F4F7FB] p-1.5 text-[#475569] hover:text-[#2563EB] cursor-pointer"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loadingTabs ? 'animate-spin' : ''}`} />
             </button>
@@ -771,8 +779,8 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
                   key={tab.id}
                   className={`flex items-center gap-2.5 rounded-xl border p-2 cursor-pointer transition-all ${
                     checked
-                      ? 'border-[#331E6D] bg-[#F3F0FF]/60'
-                      : 'border-[#E2E8F0] bg-[#F8F9FC] hover:bg-white'
+                      ? 'border-[#2563EB] bg-[#EFF6FF]'
+                      : 'border-[#E2E8F0] bg-[#F4F7FB] hover:bg-white'
                   }`}
                 >
                   <input
@@ -783,10 +791,10 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
                         prev.includes(tab.id) ? prev.filter((i) => i !== tab.id) : [...prev, tab.id]
                       )
                     }
-                    className="h-3.5 w-3.5 accent-[#331E6D] cursor-pointer shrink-0"
+                    className="h-3.5 w-3.5 accent-[#2563EB] cursor-pointer shrink-0"
                   />
                   <div className="min-w-0 flex-1">
-                    <div className="text-xs font-semibold text-[#1E1B4B] truncate">{tab.title}</div>
+                    <div className="text-xs font-semibold text-[#0F172A] truncate">{tab.title}</div>
                     <div className="font-mono text-[10px] text-[#64748B] truncate">{tab.url}</div>
                   </div>
                   <button
@@ -795,7 +803,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
                       e.preventDefault();
                       chrome.tabs?.update(tab.id, { active: true });
                     }}
-                    className="rounded-md p-1 text-[#64748B] hover:text-[#331E6D] cursor-pointer"
+                    className="rounded-md p-1 text-[#64748B] hover:text-[#2563EB] cursor-pointer"
                     title="Switch to tab"
                   >
                     <ExternalLink className="h-3 w-3" />
@@ -805,8 +813,8 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
             })}
           </div>
 
-          <div className="rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] p-2.5 space-y-1.5">
-            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#331E6D]">
+          <div className="rounded-xl border border-[#E2E8F0] bg-[#F4F7FB] p-2.5 space-y-1.5">
+            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#0284C7]">
               Personal Preferences / Dealbreakers (Optional)
             </label>
             <input
@@ -814,7 +822,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
               value={openTabsDealbreakers}
               onChange={(e) => setOpenTabsDealbreakers(e.target.value)}
               placeholder="e.g., No breathable mesh (pet would damage it), must have lumbar support"
-              className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-[11px] text-[#1E1B4B] focus:border-[#331E6D] focus:outline-none"
+              className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-[11px] text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
             />
           </div>
 
@@ -822,7 +830,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
             type="button"
             disabled={selectedTabIds.length === 0}
             onClick={() => void handleCompareOpenTabs()}
-            className="pp-cta-gradient w-full rounded-xl py-2 text-xs font-bold text-white shadow-xs disabled:opacity-45 cursor-pointer"
+            className="pp-cta-gradient w-full rounded-xl py-2.5 text-xs font-bold text-white disabled:opacity-45 cursor-pointer"
           >
             Compare {selectedTabIds.length} Selected Tab{selectedTabIds.length === 1 ? '' : 's'}
           </button>
@@ -831,10 +839,10 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
 
       {/* ENTRY MODE: HISTORY TAB */}
       {entryMode === 'history' && (
-        <div className="rounded-2xl border border-[#E2E8F0] bg-white p-3.5 shadow-xs space-y-3">
+        <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4 surfie-card space-y-3">
           <div className="flex items-start justify-between gap-2">
             <div>
-              <h2 className="text-sm font-bold text-[#1E1B4B]">Comparison History</h2>
+              <h2 className="text-sm font-bold text-[#0F172A]">Comparison History</h2>
               <p className="text-[11px] text-[#475569]">
                 Confirmed comparisons are saved here so tab switches never interrupt your current work.
               </p>
@@ -843,7 +851,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
               <button
                 type="button"
                 onClick={() => void handleClearHistory()}
-                className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-2 py-1 text-[10px] font-bold text-[#DC2626] hover:bg-[#FEE2E2] cursor-pointer shrink-0"
+                className="rounded-lg border border-[#FECACA] bg-[#FEE2E2] px-2 py-1 text-[10px] font-bold text-[#DC2626] hover:bg-[#FECACA] cursor-pointer shrink-0"
               >
                 Clear All
               </button>
@@ -851,11 +859,11 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
           </div>
 
           {history.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8F9FC] p-5 text-center space-y-1.5">
+            <div className="rounded-xl border border-dashed border-[#CBD5E1] bg-[#F4F7FB] p-5 text-center space-y-1.5">
               <Clock className="h-5 w-5 text-[#94A3B8] mx-auto" />
               <div className="text-xs font-bold text-[#475569]">No saved comparisons yet</div>
               <p className="text-[11px] text-[#64748B]">
-                Run a guided comparison, compare open tabs, or load an Instant Demo preset to save it here.
+                Run a guided comparison or compare open tabs to save your results here.
               </p>
             </div>
           ) : (
@@ -865,7 +873,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
                 return (
                   <div
                     key={item.id}
-                    className="rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] p-2.5 hover:border-[#331E6D]/50 hover:bg-white transition-all space-y-1.5"
+                    className="surfie-interactive-card rounded-xl border border-[#E2E8F0] bg-[#F4F7FB] p-2.5 hover:border-[#7DD3FC] hover:bg-white space-y-1.5"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <button
@@ -874,7 +882,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
                         className="text-left min-w-0 flex-1 cursor-pointer"
                       >
                         <div className="flex items-center gap-1.5">
-                          <span className="rounded-full bg-[#F3F0FF] px-2 py-0.5 text-[9px] font-bold uppercase text-[#331E6D]">
+                          <span className="rounded-full bg-[#EFF6FF] border border-[#BFDBFE] px-2 py-0.5 text-[9px] font-bold uppercase text-[#0284C7]">
                             {item.category}
                           </span>
                           <span className="text-[10px] text-[#64748B]">
@@ -886,7 +894,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
                             })}
                           </span>
                         </div>
-                        <div className="mt-1 text-xs font-bold text-[#1E1B4B] truncate">
+                        <div className="mt-1 text-xs font-bold text-[#0F172A] truncate">
                           {item.normalizedGoal || item.prompt}
                         </div>
                       </button>
@@ -895,7 +903,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
                         type="button"
                         onClick={() => void handleDeleteHistoryItem(item.id)}
                         title="Remove from history"
-                        className="rounded-md p-1 text-[#94A3B8] hover:bg-[#FEF2F2] hover:text-[#DC2626] cursor-pointer shrink-0"
+                        className="rounded-md p-1 text-[#94A3B8] hover:bg-[#FEE2E2] hover:text-[#DC2626] cursor-pointer shrink-0"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -909,7 +917,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
                       <button
                         type="button"
                         onClick={() => void handleOpenHistoryItem(item)}
-                        className="font-bold text-[#331E6D] hover:underline shrink-0 cursor-pointer"
+                        className="font-bold text-[#2563EB] hover:underline shrink-0 cursor-pointer"
                       >
                         Open ({item.options.length}) →
                       </button>
@@ -926,16 +934,16 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
       {entryMode === 'ask' && flowStep === 'input' && (
         <form
           onSubmit={(e) => void handleStartClarify(e)}
-          className="rounded-2xl border border-[#E2E8F0] bg-white p-4 shadow-xs space-y-3"
+          className="rounded-2xl border border-[#E2E8F0] bg-white p-4 surfie-card space-y-3"
         >
           <div>
-            <span className="text-[10px] font-bold uppercase tracking-wider text-[#331E6D]">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-[#0284C7]">
               Compare
             </span>
-            <h2 className="text-sm font-extrabold text-[#1E1B4B] mt-0.5">
+            <h2 className="font-display text-[16px] font-extrabold text-[#0F172A] mt-0.5">
               What do you want to compare?
             </h2>
-            <p className="text-[11px] text-[#475569] mt-0.5">
+            <p className="text-[12.5px] text-[#475569] mt-0.5 leading-relaxed">
               Products, broadband/SaaS plans, or travel — Surfie asks quick questions, scans top picks, and recommends the winner.
             </p>
           </div>
@@ -951,7 +959,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
                     ? 'e.g., Compare ANC headphones under ₹15,000 for coding & travel'
                     : LANGUAGE_META[language]?.placeholder
                 }
-                className="w-full rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] p-2.5 pr-11 text-xs text-[#1E1B4B] placeholder:text-[#94A3B8] focus:border-[#331E6D] focus:bg-white focus:outline-none resize-none"
+                className="w-full rounded-xl border border-[#E2E8F0] bg-[#F4F7FB] p-3 pr-11 text-[13px] text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:bg-white focus:outline-none resize-none"
               />
               <div className="absolute right-2 bottom-2">
                 <VoiceInputButton
@@ -963,14 +971,14 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
               </div>
             </div>
             {voiceStatus && (
-              <p className="text-[10px] font-medium text-[#331E6D] px-1 truncate">{voiceStatus}</p>
+              <p className="text-[11px] font-medium text-[#0284C7] px-1 truncate">{voiceStatus}</p>
             )}
           </div>
 
           <button
             type="submit"
             disabled={!prompt.trim() || Boolean(busyMessage)}
-            className="pp-cta-gradient w-full inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-bold text-white shadow-xs disabled:opacity-50 cursor-pointer"
+            className="pp-cta-gradient w-full inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-[13px] font-bold text-white disabled:opacity-50 cursor-pointer"
           >
             {busyMessage ? (
               <>
@@ -987,7 +995,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
             <button
               type="button"
               onClick={() => setFlowStep('whiteboard')}
-              className="w-full text-center text-[11px] font-semibold text-[#331E6D] hover:underline cursor-pointer"
+              className="w-full text-center text-[11px] font-semibold text-[#2563EB] hover:underline cursor-pointer"
             >
               Resume Last Whiteboard ({session.normalizedGoal}) →
             </button>
@@ -997,18 +1005,18 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
 
       {/* STEP 2: CLARIFYING Q&A */}
       {entryMode === 'ask' && flowStep === 'clarify' && (
-        <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4 shadow-xs space-y-3">
+        <div className="surfie-animate-in rounded-2xl border border-[#E2E8F0] bg-white p-4 surfie-card space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div>
-              <span className="rounded-full bg-[#F3F0FF] px-2 py-0.5 text-[10px] font-bold uppercase text-[#331E6D]">
-                {category} • {poweredBy}
+              <span className="rounded-full bg-[#EFF6FF] border border-[#BFDBFE] px-2 py-0.5 text-[10px] font-bold uppercase text-[#0284C7]">
+                {demoMode ? `${category} • ${poweredBy}` : category}
               </span>
-              <h3 className="text-sm font-extrabold text-[#1E1B4B] mt-1">Quick Clarifications</h3>
+              <h3 className="text-sm font-extrabold text-[#0F172A] mt-1">Quick Clarifications</h3>
             </div>
             <button
               type="button"
               onClick={() => setFlowStep('input')}
-              className="text-[11px] font-semibold text-[#64748B] hover:text-[#1E1B4B] cursor-pointer"
+              className="text-[11px] font-semibold text-[#64748B] hover:text-[#0F172A] cursor-pointer"
             >
               Edit Prompt
             </button>
@@ -1016,8 +1024,8 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
 
           <div className="space-y-3">
             {questions.map((q, idx) => (
-              <div key={q.id} className="rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] p-2.5 space-y-2">
-                <div className="text-xs font-bold text-[#1E1B4B]">
+              <div key={q.id} className="rounded-xl border border-[#E2E8F0] bg-[#F4F7FB] p-2.5 space-y-2">
+                <div className="text-xs font-bold text-[#0F172A]">
                   {idx + 1}. {q.question}
                 </div>
                 <div className="flex flex-wrap gap-1">
@@ -1030,8 +1038,8 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
                         onClick={() => setAnswers((prev) => ({ ...prev, [q.id]: chip }))}
                         className={`rounded-full px-2.5 py-1 text-[10px] font-semibold transition-all cursor-pointer border ${
                           active
-                            ? 'border-[#331E6D] bg-[#331E6D] text-white'
-                            : 'border-[#E2E8F0] bg-white text-[#475569] hover:border-[#331E6D]/50'
+                            ? 'border-[#2563EB] bg-[#2563EB] text-white'
+                            : 'border-[#E2E8F0] bg-white text-[#475569] hover:border-[#0EA5E9]/60'
                         }`}
                       >
                         {chip}
@@ -1044,13 +1052,13 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
                   value={answers[q.id] ?? ''}
                   onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
                   placeholder={q.placeholder || 'Or type your preference...'}
-                  className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#1E1B4B] focus:border-[#331E6D] focus:outline-none"
+                  className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
                 />
               </div>
             ))}
 
-            <div className="rounded-xl border border-[#DDD6FE] bg-[#F3F0FF]/50 p-2.5 space-y-1.5">
-              <label className="block text-xs font-bold text-[#331E6D]">
+            <div className="rounded-xl border border-[#BFDBFE] bg-[#EFF6FF]/60 p-2.5 space-y-1.5">
+              <label className="block text-xs font-bold text-[#0284C7]">
                 4. Personal Preferences / Dealbreakers (Optional)
               </label>
               <input
@@ -1058,7 +1066,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
                 value={answers.dealbreakers ?? ''}
                 onChange={(e) => setAnswers((prev) => ({ ...prev, dealbreakers: e.target.value }))}
                 placeholder="e.g., No breathable mesh (pet would damage it), must have lumbar support"
-                className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-[11px] text-[#1E1B4B] focus:border-[#331E6D] focus:outline-none"
+                className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-[11px] text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
               />
               <p className="text-[10px] text-[#64748B]">
                 Options conflicting with your constraints are automatically flagged and down-ranked.
@@ -1070,7 +1078,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
             type="button"
             disabled={discoveringProducts || Boolean(busyMessage)}
             onClick={() => void handleDiscoverProducts()}
-            className="pp-cta-gradient w-full inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-bold text-white shadow-xs disabled:opacity-50 cursor-pointer"
+            className="pp-cta-gradient w-full inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-bold text-white disabled:opacity-50 cursor-pointer"
           >
             {discoveringProducts || busyMessage ? (
               <>
@@ -1087,13 +1095,13 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
 
       {/* STEP 3: SHORTLISTED PRODUCTS (OR SITE FALLBACK) + DYNAMIC WEIGHTS */}
       {entryMode === 'ask' && flowStep === 'sites' && (
-        <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4 shadow-xs space-y-3">
+        <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4 surfie-card space-y-3">
           <div className="flex items-start justify-between gap-2">
             <div>
               <span className="text-[10px] font-bold uppercase tracking-wider text-[#059669]">
                 {searchProvider}
               </span>
-              <h3 className="text-sm font-extrabold text-[#1E1B4B]">
+              <h3 className="text-sm font-extrabold text-[#0F172A]">
                 {sites.some((s) => s.kind === 'product')
                   ? `Shortlisted Products (${selectedSiteIds.length})`
                   : `Approve Sites to Browse (${selectedSiteIds.length})`}
@@ -1104,7 +1112,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
                 type="button"
                 onClick={() => applySiteCountPreset(3)}
                 className={`rounded-md px-2 py-0.5 cursor-pointer ${
-                  selectedSiteIds.length === 3 ? 'bg-white text-[#331E6D] shadow-xs' : 'text-[#64748B]'
+                  selectedSiteIds.length === 3 ? 'bg-white text-[#2563EB] shadow-xs' : 'text-[#64748B]'
                 }`}
               >
                 Quick 3
@@ -1113,7 +1121,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
                 type="button"
                 onClick={() => applySiteCountPreset(5)}
                 className={`rounded-md px-2 py-0.5 cursor-pointer ${
-                  selectedSiteIds.length >= 5 ? 'bg-white text-[#331E6D] shadow-xs' : 'text-[#64748B]'
+                  selectedSiteIds.length >= 5 ? 'bg-white text-[#2563EB] shadow-xs' : 'text-[#64748B]'
                 }`}
               >
                 Deep 5
@@ -1122,8 +1130,8 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
           </div>
 
           {dynamicWeights && (
-            <div className="rounded-xl border border-[#DDD6FE] bg-[#F3F0FF]/55 p-2.5 space-y-1.5">
-              <div className="flex items-center justify-between gap-2 text-[10px] font-bold text-[#331E6D]">
+            <div className="rounded-xl border border-[#BFDBFE] bg-[#EFF6FF]/65 p-2.5 space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-[10px] font-bold text-[#0284C7]">
                 <span>Dynamic Prompt Weights</span>
                 <div className="flex flex-wrap gap-1">
                   {(
@@ -1158,8 +1166,8 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
                   key={site.id}
                   className={`flex items-start gap-2 rounded-xl border p-2.5 cursor-pointer transition-all ${
                     checked
-                      ? 'border-[#331E6D] bg-[#F3F0FF]/50'
-                      : 'border-[#E2E8F0] bg-[#F8F9FC] hover:bg-white'
+                      ? 'border-[#2563EB] bg-[#EFF6FF]'
+                      : 'border-[#E2E8F0] bg-[#F4F7FB] hover:bg-white'
                   }`}
                 >
                   <input
@@ -1170,11 +1178,11 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
                         prev.includes(site.id) ? prev.filter((i) => i !== site.id) : [...prev, site.id]
                       )
                     }
-                    className="mt-0.5 h-3.5 w-3.5 accent-[#331E6D] cursor-pointer shrink-0"
+                    className="mt-0.5 h-3.5 w-3.5 accent-[#2563EB] cursor-pointer shrink-0"
                   />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-start justify-between gap-2">
-                      <span className="text-xs font-bold text-[#1E1B4B] leading-snug">
+                      <span className="text-xs font-bold text-[#0F172A] leading-snug">
                         {site.name}
                       </span>
                       <div className="text-right shrink-0">
@@ -1199,12 +1207,12 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
               value={customSiteUrl}
               onChange={(e) => setCustomSiteUrl(e.target.value)}
               placeholder="Add product name or URL (https://...)"
-              className="flex-1 rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] px-2.5 py-1.5 text-[11px] focus:border-[#331E6D] focus:bg-white focus:outline-none"
+              className="flex-1 rounded-xl border border-[#E2E8F0] bg-[#F4F7FB] px-2.5 py-1.5 text-[11px] text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none"
             />
             <button
               type="button"
               onClick={handleAddCustomSite}
-              className="inline-flex items-center gap-1 rounded-xl border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-[11px] font-bold text-[#331E6D] hover:bg-[#F3F0FF] cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-xl border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-[11px] font-bold text-[#2563EB] hover:bg-[#EFF6FF] cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" /> Add
             </button>
@@ -1222,7 +1230,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
               type="button"
               disabled={selectedSiteIds.length === 0}
               onClick={() => void handleBrowseAndCompare()}
-              className="pp-cta-gradient flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-bold text-white shadow-xs disabled:opacity-45 cursor-pointer"
+              className="pp-cta-gradient flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-bold text-white disabled:opacity-45 cursor-pointer"
             >
               <Globe className="h-3.5 w-3.5" />{' '}
               {sites.some((s) => s.kind === 'product')
@@ -1235,13 +1243,13 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
 
       {/* STEP 4: LIVE SCANNING PROGRESS */}
       {entryMode === 'ask' && flowStep === 'scanning' && (
-        <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4 shadow-xs space-y-3">
+        <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4 surfie-card space-y-3">
           <div className="flex items-center gap-2">
-            <Loader2 className="h-4 w-4 animate-spin text-[#331E6D]" />
+            <Loader2 className="h-4 w-4 animate-spin text-[#2563EB]" />
             <div>
-              <h3 className="text-sm font-extrabold text-[#1E1B4B]">Browsing &amp; Extracting</h3>
+              <h3 className="text-sm font-extrabold text-[#0F172A]">Browsing &amp; Extracting</h3>
               <p className="text-[11px] text-[#64748B]">
-                {busyMessage || 'Scanning Layer A structured data & Layer C prices...'}
+                {busyMessage || 'Scanning product prices, policies & specs...'}
               </p>
             </div>
           </div>
@@ -1250,12 +1258,12 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
             {scanProgress.map((item) => (
               <div
                 key={item.siteId}
-                className="flex items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] px-3 py-2 text-[11px]"
+                className="flex items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F4F7FB] px-3 py-2 text-[11px]"
               >
-                <span className="font-bold text-[#1E1B4B] truncate">{item.label}</span>
+                <span className="font-bold text-[#0F172A] truncate">{item.label}</span>
                 <span
                   className={`inline-flex items-center gap-1 text-[10px] font-semibold shrink-0 ${
-                    item.done ? 'text-[#059669]' : 'text-[#331E6D]'
+                    item.done ? 'text-[#059669]' : 'text-[#2563EB]'
                   }`}
                 >
                   {item.done ? (
@@ -1273,9 +1281,9 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
 
       {/* STEP 5: COMPACT WINNER SUMMARY + FULL WHITEBOARD LAUNCHER */}
       {entryMode === 'ask' && flowStep === 'whiteboard' && session && (
-        <div className="space-y-2.5">
+        <div className="surfie-animate-in space-y-2.5">
           {/* Compact Winner Card */}
-          <div className="rounded-2xl border border-[#A7F3D0] bg-gradient-to-br from-[#ECFDF5] via-white to-[#F8F9FC] p-3.5 shadow-sm space-y-2.5">
+          <div className="rounded-2xl border border-[#A7F3D0] bg-gradient-to-br from-[#ECFDF5] via-white to-[#F4F7FB] p-4 surfie-card space-y-2.5 shadow-sm">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <span className="inline-flex items-center gap-1 rounded-full bg-[#059669] px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
@@ -1297,13 +1305,13 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
                           winnerOption.name
                       )
                     }
-                    className="mt-1.5 text-left text-sm font-extrabold text-[#1E1B4B] hover:text-[#331E6D] hover:underline inline-flex items-start gap-1 cursor-pointer"
+                    className="mt-1.5 text-left text-sm font-extrabold text-[#0F172A] hover:text-[#2563EB] hover:underline inline-flex items-start gap-1 cursor-pointer"
                   >
                     <span>{winnerOption.name}</span>
                     <ArrowUpRight className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#059669]" />
                   </button>
                 ) : (
-                  <h3 className="mt-1.5 text-sm font-extrabold text-[#1E1B4B]">
+                  <h3 className="mt-1.5 text-sm font-extrabold text-[#0F172A]">
                     {session.recommendation.headline}
                   </h3>
                 )}
@@ -1371,16 +1379,16 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
             <button
               type="button"
               onClick={handleOpenFullWhiteboard}
-              className="pp-cta-gradient w-full inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-bold text-white shadow-xs cursor-pointer"
+              className="pp-cta-gradient w-full inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-bold text-white cursor-pointer"
             >
               <Maximize2 className="h-3.5 w-3.5" /> Open Full Whiteboard ({session.options.length} Options)
             </button>
           </div>
 
           {/* Live Multi-Criteria Priority Switcher */}
-          <div className="rounded-2xl border border-[#E2E8F0] bg-white px-3 py-2 shadow-xs flex flex-wrap items-center justify-between gap-2">
+          <div className="rounded-2xl border border-[#E2E8F0] bg-white px-3 py-2 surfie-card flex flex-wrap items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
-              <SlidersHorizontal className="h-3 w-3 text-[#331E6D]" /> Weighting
+              <SlidersHorizontal className="h-3 w-3 text-[#2563EB]" /> Weighting
             </span>
             <div className="inline-flex flex-wrap rounded-xl bg-[#F1F5F9] p-0.5 text-[10px] font-semibold">
               {PRIORITY_OPTIONS.map((p) => {
@@ -1394,8 +1402,8 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
                     onClick={() => void handlePriorityChange(p.id)}
                     className={`rounded-lg px-2 py-0.5 transition-all cursor-pointer ${
                       active
-                        ? 'bg-white text-[#331E6D] shadow-xs font-bold'
-                        : 'text-[#64748B] hover:text-[#1E1B4B]'
+                        ? 'bg-white text-[#2563EB] shadow-xs font-bold'
+                        : 'text-[#64748B] hover:text-[#0F172A]'
                     }`}
                   >
                     {label}
@@ -1406,13 +1414,13 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
           </div>
 
           {/* Action Bar: Agent Activity, Close Tabs, New Compare */}
-          <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-2xl border border-[#E2E8F0] bg-white px-3 py-2 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-2xl border border-[#E2E8F0] bg-white px-3 py-2 surfie-card">
             <div className="flex flex-wrap items-center gap-1.5">
               {(session.skipped?.length || 0) + session.quarantinedInjections.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setFirewallDrawerOpen((prev) => !prev)}
-                  className="inline-flex items-center gap-1 rounded-xl border border-[#FDE68A] bg-[#FFFBEB] px-2.5 py-1.5 text-[10px] font-bold text-[#D97706] hover:bg-[#FEF3C7] cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-xl border border-[#FDE68A] bg-[#FEF3C7] px-2.5 py-1.5 text-[10px] font-bold text-[#D97706] hover:bg-[#FDE68A]/70 cursor-pointer"
                 >
                   <Activity className="h-3 w-3" />
                   Agent activity ({(session.skipped?.length || 0) + session.quarantinedInjections.length})
@@ -1423,7 +1431,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
                 <button
                   type="button"
                   onClick={() => void handleCloseScannedTabs()}
-                  className="inline-flex items-center gap-1 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-2.5 py-1.5 text-[10px] font-bold text-[#DC2626] hover:bg-[#FEE2E2] cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-xl border border-[#FECACA] bg-[#FEE2E2] px-2.5 py-1.5 text-[10px] font-bold text-[#DC2626] hover:bg-[#FECACA] cursor-pointer"
                 >
                   <Trash2 className="h-3 w-3" /> Close {session.openedTabIds.length} Tabs
                 </button>
@@ -1436,7 +1444,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
                 setFlowStep('input');
                 setAnchorNote(null);
               }}
-              className="inline-flex items-center gap-1 rounded-xl border border-[#E2E8F0] bg-[#F8F9FC] px-2.5 py-1.5 text-[10px] font-bold text-[#475569] hover:text-[#1E1B4B] cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-xl border border-[#E2E8F0] bg-[#F4F7FB] px-2.5 py-1.5 text-[10px] font-bold text-[#475569] hover:text-[#0F172A] cursor-pointer"
             >
               <RotateCcw className="h-3 w-3" /> New Compare
             </button>
@@ -1444,8 +1452,8 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
 
           {firewallDrawerOpen &&
             ((session.skipped?.length || 0) > 0 || session.quarantinedInjections.length > 0) && (
-              <div className="rounded-xl border border-[#E2E8F0] bg-white p-3 text-[11px] space-y-2 shadow-xs">
-                <div className="flex items-center justify-between font-bold text-[#1E1B4B]">
+              <div className="rounded-xl border border-[#E2E8F0] bg-white p-3 text-[11px] space-y-2 surfie-card">
+                <div className="flex items-center justify-between font-bold text-[#0F172A]">
                   <span>Agent Activity &amp; Firewall</span>
                   <button
                     type="button"
@@ -1458,10 +1466,10 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
                 {(session.skipped || []).map((s, idx) => (
                   <div
                     key={`${s.domain}-${idx}`}
-                    className="rounded-lg border border-[#FDE68A] bg-[#FFFBEB] p-2 flex items-center justify-between gap-2"
+                    className="rounded-lg border border-[#FDE68A] bg-[#FEF3C7] p-2 flex items-center justify-between gap-2"
                   >
                     <div className="min-w-0">
-                      <div className="font-bold text-[#1E1B4B] truncate">{s.domain}</div>
+                      <div className="font-bold text-[#0F172A] truncate">{s.domain}</div>
                       <div className="text-[10px] text-[#D97706] truncate">{s.reason}</div>
                     </div>
                     <button
@@ -1469,18 +1477,18 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
                       onClick={() =>
                         void jumpAndHighlightTab(s.tabId, s.url, '', s.domain, 'warning')
                       }
-                      className="rounded-lg bg-white border border-[#E2E8F0] px-2 py-1 text-[10px] font-bold text-[#331E6D] shrink-0 cursor-pointer"
+                      className="rounded-lg bg-white border border-[#E2E8F0] px-2 py-1 text-[10px] font-bold text-[#2563EB] shrink-0 cursor-pointer"
                     >
                       Open tab
                     </button>
                   </div>
                 ))}
                 {session.quarantinedInjections.map((inj) => (
-                  <div key={inj.id} className="rounded-lg bg-[#FEF2F2] border border-[#FECACA] p-2 space-y-1">
-                    <div className="font-mono text-[10px] text-[#991B1B] break-words">
+                  <div key={inj.id} className="rounded-lg bg-[#FEE2E2] border border-[#FECACA] p-2 space-y-1">
+                    <div className="font-mono text-[10px] text-[#DC2626] break-words">
                       &quot;{inj.snippet}&quot;
                     </div>
-                    <div className="flex items-center justify-between text-[10px] text-[#7F1D1D]">
+                    <div className="flex items-center justify-between text-[10px] text-[#DC2626]">
                       <span>{inj.reason}</span>
                       <span className="font-mono font-bold">{inj.domain}</span>
                     </div>
@@ -1490,7 +1498,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
             )}
 
           {anchorNote && (
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-[#DDD6FE] bg-[#F3F0FF] px-3 py-1.5 text-[10px] font-semibold text-[#331E6D]">
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-3 py-1.5 text-[10px] font-semibold text-[#0284C7]">
               <span className="truncate">{anchorNote}</span>
               <button type="button" onClick={() => setAnchorNote(null)} className="cursor-pointer">
                 <X className="h-3 w-3" />

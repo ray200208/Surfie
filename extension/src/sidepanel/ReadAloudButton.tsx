@@ -122,16 +122,16 @@ export const ReadAloudButton: React.FC<ReadAloudButtonProps> = ({
       onClick={() => void handleClick()}
       title={state === 'playing' ? 'Stop reading' : `${label} (${LANGUAGE_META[language]?.name ?? 'English'})`}
       aria-label={state === 'playing' ? 'Stop reading' : label}
-      className={`inline-flex items-center justify-center gap-1 rounded-lg border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#331E6D]/40 ${
+      className={`inline-flex items-center justify-center gap-1 rounded-xl border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]/40 ${
         state === 'playing'
-          ? 'border-[#331E6D] bg-[#F3F0FF] text-[#331E6D]'
-          : 'border-[#E2E8F0] bg-white text-[#475569] hover:border-[#331E6D]/40 hover:text-[#331E6D]'
+          ? 'border-[#2563EB] bg-[#EFF6FF] text-[#2563EB]'
+          : 'border-[#E2E8F0] bg-white text-[#475569] hover:border-[#0EA5E9]/50 hover:text-[#2563EB]'
       } ${compact ? 'h-8 px-2 text-[10px] font-semibold' : 'px-2.5 py-1.5 text-[11px] font-semibold'} ${className}`}
     >
       {state === 'loading' ? (
-        <Loader2 className="h-3.5 w-3.5 animate-spin text-[#331E6D]" />
+        <Loader2 className="h-3.5 w-3.5 animate-spin text-[#2563EB]" />
       ) : state === 'playing' ? (
-        <Square className="h-3 w-3 fill-current text-[#331E6D]" />
+        <Square className="h-3 w-3 fill-current text-[#2563EB]" />
       ) : (
         <Volume2 className="h-3.5 w-3.5" />
       )}
