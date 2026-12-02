@@ -12,6 +12,7 @@ import {
   isHashedOrOpaqueIdentifier,
   isOtpInputMetadata,
 } from '../features/forms/focus/fieldSafety';
+import { sanitizeUntrustedTextForLlm } from '../shared/securitySanitizer';
 
 const MAX_FIELDS = 500;
 export const SURFIE_ID_ATTR = 'data-surfie-field-id';
@@ -169,7 +170,29 @@ function formatAutocompleteHint(autocomplete: string): string {
 }
 
 function cleanLabelText(raw: string | null | undefined): string {
-  return (raw ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  return sanitizeUntrustedTextForLlm(raw ?? '').slice(0, 120);
+}
+
+function isStealthHoneypotInput(el: ControlElement): boolean {
+  if (!isInput(el) && !isTextArea(el)) return false;
+  if (isInput(el)) {
+    const t = (el.getAttribute('type') ?? 'text').toLowerCase();
+    if (['hidden', 'checkbox', 'radio', 'file', 'submit', 'button', 'reset', 'image'].includes(t)) {
+      return false;
+    }
+  }
+  try {
+    const style = el.ownerDocument.defaultView?.getComputedStyle(el);
+    if (!style || style.display === 'none' || style.visibility === 'hidden') return false;
+    const rect = el.getBoundingClientRect();
+    const zeroOpacity = parseFloat(style.opacity || '1') < 0.05;
+    const tinyClipped = rect.width > 0 && rect.width <= 2 && rect.height <= 2;
+    const offscreen = rect.right < -200 || rect.left > (window.innerWidth || 1280) + 1200;
+    const clipHidden = Boolean(style.clipPath && /inset\(\s*100%/i.test(style.clipPath));
+    return zeroOpacity || tinyClipped || offscreen || clipHidden;
+  } catch {
+    return false;
+  }
 }
 
 function wrapperLabelFallback(el: Element): string {
@@ -581,7 +604,7 @@ function collectSafeText(node: Element, excludeControl: Element): string {
     if (parts.join(' ').length >= 240) break;
     current = walker.nextNode();
   }
-  return parts.join(' ').slice(0, 240).trim();
+  return sanitizeUntrustedTextForLlm(parts.join(' ')).slice(0, 240).trim();
 }
 
 function nearbyTextFor(el: Element): string {
@@ -996,6 +1019,10 @@ function scanRoot(root: Document | ShadowRoot, context: ScanContext): void {
       appendExcluded(context, label, 'file upload, you choose the file');
       continue;
     }
+    if (isStealthHoneypotInput(controlNode)) {
+      appendExcluded(context, label || 'Hidden input', 'hidden autofill honeypot blocked');
+      continue;
+    }
 
     tagElement(controlNode);
     const candidate = createCandidate(controlNode, root, label);
@@ -1004,6 +1031,13 @@ function scanRoot(root: Document | ShadowRoot, context: ScanContext): void {
   groupCandidates(candidates, context);
 
   for (const node of rootQuery(root, '*')) {
+    if (
+      node.id === 'pandapilot-shadow-root' ||
+      node.id === 'surfie-guard-banner-root' ||
+      node.id === 'surfie-focus-spotlight'
+    ) {
+      continue;
+    }
     if (node.shadowRoot) {
       context.stats.shadowRoots += 1;
       scanRoot(node.shadowRoot, context);
@@ -1033,7 +1067,7 @@ export function scanPage(): FocusScanPageResponse {
     visitedRoots: new Set(),
     scannedControls: 0,
     nextId: 0,
-    pageTitle: document.title || window.location.hostname,
+    pageTitle: sanitizeUntrustedTextForLlm(document.title || window.location.hostname).slice(0, 120),
   };
   scanRoot(document, context);
   return {

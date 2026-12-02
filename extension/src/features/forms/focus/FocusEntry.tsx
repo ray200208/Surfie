@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Settings2, Sparkles } from 'lucide-react';
 import type { LanguageCode, PersonaProfile } from '../../../shared/types';
 import { getVaultState } from '../../../shared/storage';
+import { safeHostFromUrl, track } from '../../../shared/telemetry';
 import {
   getNanoAvailability,
   triggerNanoDownload,
@@ -283,16 +284,29 @@ export default function FocusEntry({
       }
       setFillingPersona(persona);
 
-      const fastResult = await scanActivePageFormFast(persona, {
-        language,
-        onDeviceOnly,
-        nanoEnabled,
-      });
-      setExcludedFields(fastResult.excluded);
-      if (!fastResult.ok || !fastResult.form) {
-        setScanReason(fastResult.reason ?? 'No form fields found on this page.');
-        return;
-      }
+      const fastResult = await track(
+        'Focus Mode',
+        async () => {
+          const res = await scanActivePageFormFast(persona, {
+            language,
+            onDeviceOnly,
+            nanoEnabled,
+          });
+          setExcludedFields(res.excluded);
+          if (!res.ok || !res.form) {
+            throw new Error(res.reason ?? 'No form fields found on this page.');
+          }
+          return res;
+        },
+        {
+          meta: { engine: onDeviceOnly ? 'Gemini Nano' : 'Local DOM' },
+          onSuccessMeta: (res) => ({
+            domain: safeHostFromUrl(res.pageUrl),
+            detail: `${res.form?.fields.length ?? 0} fields · ${res.excluded.length} private locked`,
+          }),
+        }
+      );
+      if (!fastResult.form) return;
 
       const token = ++sessionTokenRef.current;
       const initialForm = autoFillFromVault(fastResult.form, persona);

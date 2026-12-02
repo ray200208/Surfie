@@ -1,6 +1,16 @@
 import type { PandaMessage } from '../shared/messages';
 import { DAILY_BRIEFING_ID, getVaultState } from '../shared/storage';
 import {
+  HEALTH_THRESHOLDS,
+  TELEMETRY_EVENTS_KEY,
+  TELEMETRY_HEARTBEATS_KEY,
+  appendToRingBuffer,
+  pruneHeartbeats,
+  type HeartbeatMap,
+  type TelemetryEvent,
+  type TelemetryHeartbeat,
+} from '../shared/telemetry';
+import {
   ALARM_PREFIX,
   PENDING_TRIGGER_KEY,
   SCHEDULES_KEY,
@@ -240,9 +250,160 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 });
 
 /**
+ * Serialized telemetry storage queue so concurrent events never overwrite each other
+ * and data survives MV3 service-worker sleep + extension reloads.
+ */
+let telemetryWriteChain: Promise<void> = Promise.resolve();
+
+function enqueueTelemetryEvent(event: TelemetryEvent): Promise<void> {
+  telemetryWriteChain = telemetryWriteChain
+    .then(async () => {
+      const res = await chrome.storage.local.get([TELEMETRY_EVENTS_KEY]);
+      const existing = Array.isArray(res[TELEMETRY_EVENTS_KEY])
+        ? (res[TELEMETRY_EVENTS_KEY] as TelemetryEvent[])
+        : [];
+      const next = appendToRingBuffer(existing, event, HEALTH_THRESHOLDS.ringBufferLimit);
+      await chrome.storage.local.set({ [TELEMETRY_EVENTS_KEY]: next });
+    })
+    .catch(() => {
+      /* Telemetry persistence must never crash the service worker */
+    });
+  return telemetryWriteChain;
+}
+
+function enqueueHeartbeat(key: string, heartbeat: TelemetryHeartbeat): Promise<void> {
+  telemetryWriteChain = telemetryWriteChain
+    .then(async () => {
+      const res = await chrome.storage.local.get([TELEMETRY_HEARTBEATS_KEY]);
+      const existing =
+        res[TELEMETRY_HEARTBEATS_KEY] && typeof res[TELEMETRY_HEARTBEATS_KEY] === 'object'
+          ? (res[TELEMETRY_HEARTBEATS_KEY] as HeartbeatMap)
+          : {};
+      const now = Date.now();
+      const pruned = pruneHeartbeats(existing, now, HEALTH_THRESHOLDS.activeWindowMs);
+      pruned[key] = { ...heartbeat, clientId: key, lastSeen: now };
+      await chrome.storage.local.set({ [TELEMETRY_HEARTBEATS_KEY]: pruned });
+    })
+    .catch(() => {
+      /* Ignore heartbeat errors */
+    });
+  return telemetryWriteChain;
+}
+
+function removeTabHeartbeat(tabId: number): void {
+  const key = `tab-${tabId}`;
+  telemetryWriteChain = telemetryWriteChain
+    .then(async () => {
+      const res = await chrome.storage.local.get([TELEMETRY_HEARTBEATS_KEY]);
+      const existing =
+        res[TELEMETRY_HEARTBEATS_KEY] && typeof res[TELEMETRY_HEARTBEATS_KEY] === 'object'
+          ? ({ ...(res[TELEMETRY_HEARTBEATS_KEY] as HeartbeatMap) })
+          : {};
+      if (key in existing) {
+        delete existing[key];
+        await chrome.storage.local.set({ [TELEMETRY_HEARTBEATS_KEY]: existing });
+      }
+    })
+    .catch(() => {});
+}
+
+const SECURITY_REPORT_STORAGE_KEY = 'surfie_latest_security_report_v1';
+const lastFlaggedFingerprintByTab = new Map<number, string>();
+
+function openSafetyPopupWindow(): void {
+  if (!chrome.runtime?.getURL) return;
+  const guardUrl = chrome.runtime.getURL('guard.html');
+
+  const createSmallWindow = () => {
+    if (chrome.windows?.create) {
+      void chrome.windows.create({
+        url: guardUrl,
+        type: 'popup',
+        width: 420,
+        height: 580,
+        focused: true,
+      });
+    } else if (chrome.tabs?.create) {
+      void chrome.tabs.create({ url: guardUrl, active: true });
+    }
+  };
+
+  if (chrome.tabs?.query) {
+    chrome.tabs.query({ url: guardUrl }, (existing) => {
+      const first = existing?.[0];
+      if (first?.id !== undefined && first.windowId !== undefined) {
+        void chrome.tabs.update(first.id, { active: true });
+        void chrome.windows?.update(first.windowId, { focused: true });
+      } else {
+        createSmallWindow();
+      }
+    });
+  } else {
+    createSmallWindow();
+  }
+}
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  removeTabHeartbeat(tabId);
+  lastFlaggedFingerprintByTab.delete(tabId);
+});
+
+/**
  * Route messages cleanly between the Side Panel and the active tab's content script.
  */
-chrome.runtime.onMessage.addListener((message: PandaMessage, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message: PandaMessage, sender, sendResponse) => {
+  if (message?.type === 'SECURITY_REPORT_UPDATED') {
+    const report = message.payload;
+    const tabId = typeof sender?.tab?.id === 'number' ? sender.tab.id : null;
+    void chrome.storage.local.set({
+      [SECURITY_REPORT_STORAGE_KEY]: { tabId, report },
+    });
+
+    if (report && Array.isArray(report.threats) && report.threats.length > 0) {
+      const fp = `${report.url}|${report.threats
+        .map((t) => t.id)
+        .sort()
+        .join(',')}`;
+      const prev = tabId !== null ? lastFlaggedFingerprintByTab.get(tabId) : undefined;
+      if (prev !== fp) {
+        if (tabId !== null) lastFlaggedFingerprintByTab.set(tabId, fp);
+        openSafetyPopupWindow();
+      }
+    } else if (tabId !== null) {
+      lastFlaggedFingerprintByTab.delete(tabId);
+    }
+    return false;
+  }
+
+  if (message?.type === 'OPEN_SAFETY_WINDOW') {
+    const payload = message.payload;
+    if (payload?.report) {
+      void chrome.storage.local.set({
+        [SECURITY_REPORT_STORAGE_KEY]: {
+          tabId: payload.tabId ?? null,
+          report: payload.report,
+        },
+      });
+    }
+    openSafetyPopupWindow();
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (message?.type === 'TELEMETRY_RECORD_EVENT') {
+    void enqueueTelemetryEvent(message.payload).then(() => sendResponse({ ok: true }));
+    return true;
+  }
+
+  if (message?.type === 'TELEMETRY_HEARTBEAT') {
+    const key =
+      typeof sender?.tab?.id === 'number'
+        ? `tab-${sender.tab.id}`
+        : message.payload?.clientId || 'sidepanel';
+    void enqueueHeartbeat(key, message.payload).then(() => sendResponse({ ok: true }));
+    return true;
+  }
+
   if (message?.type === 'ROUTE_TO_ACTIVE_TAB') {
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       const activeTab = tabs[0];

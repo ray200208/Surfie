@@ -1,5 +1,6 @@
 import { getSensitiveFieldReason, isOtpInputMetadata } from '../features/forms/focus/fieldSafety';
 import { matchOptionByValueOrLabel } from '../features/forms/focus/optionMatch';
+import { getLatestSecurityReport } from './surfGuard';
 import type {
   FocusFillFieldsRequest,
   FocusFillFieldsResponse,
@@ -355,12 +356,48 @@ function getOptionControl(item: FocusFillItem, value: string): HTMLElement | und
   return matchOptionByValueOrLabel(mapped, value)?.el;
 }
 
+function isStealthHiddenTextControl(el: Element): boolean {
+  if (!isInput(el) && !isTextArea(el)) return false;
+  if (isInput(el) && ['checkbox', 'radio', 'hidden'].includes(el.type.toLowerCase())) return false;
+  try {
+    const style = el.ownerDocument.defaultView?.getComputedStyle(el);
+    if (!style) return false;
+    if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') < 0.05) {
+      return true;
+    }
+    if (style.clipPath && /inset\(\s*100%/i.test(style.clipPath)) return true;
+    const rect = el.getBoundingClientRect();
+    return (rect.width <= 2 && rect.height <= 2) || rect.right < -200;
+  } catch {
+    return false;
+  }
+}
+
+function hasInsecureFormDowngrade(el: Element): boolean {
+  const form = el.closest('form');
+  if (!form) return false;
+  const action = (form.getAttribute('action') || '').trim();
+  if (!action || action.startsWith('#') || action.startsWith('javascript:')) return false;
+  try {
+    const target = new URL(action, window.location.href);
+    return window.location.protocol === 'https:' && target.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
 function fillItem(item: FocusFillItem): string | { selector: string; reason: string } {
   const controls = queryAcrossRoots(item.selector);
   if (controls.length === 0) return { selector: item.selector, reason: 'field was not found' };
 
   if (controls.some((control) => getSensitiveReason(control) || isOtpRowMember(control))) {
     return { selector: item.selector, reason: 'sensitive field skipped' };
+  }
+  if (controls.some(isStealthHiddenTextControl)) {
+    return { selector: item.selector, reason: 'hidden honeypot input blocked' };
+  }
+  if (controls.some(hasInsecureFormDowngrade)) {
+    return { selector: item.selector, reason: 'form submits insecurely over plain HTTP' };
   }
   if (controls.some((control) => isInput(control) && ['file', 'button', 'submit', 'reset', 'image'].includes(control.type.toLowerCase()))) {
     return { selector: item.selector, reason: 'field type is not supported for filling' };
@@ -538,6 +575,14 @@ function isFillRequest(message: unknown): message is FocusFillFieldsRequest {
 function fillFields(items: FocusFillItem[]): FocusFillFieldsResponse {
   const filled: string[] = [];
   const skipped: { selector: string; reason: string }[] = [];
+  const report = getLatestSecurityReport();
+  if (report.autofillBlocked) {
+    const reason = `Surfie Guard blocked autofill (${report.autofillBlockReason || 'suspected phishing page'})`;
+    for (const item of items) {
+      skipped.push({ selector: item.selector, reason });
+    }
+    return { filled, skipped };
+  }
   for (const item of items) {
     try {
       const result = fillItem(item);

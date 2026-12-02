@@ -11,6 +11,9 @@ import type {
 } from '../shared/types';
 import { getSensitiveFieldReason, isOtpInputMetadata } from '../features/forms/focus/fieldSafety';
 import { clearHighlights, highlightElement } from './shadowOverlay';
+import { originsMatch, sanitizeUntrustedTextForLlm } from '../shared/securitySanitizer';
+import { HEALTH_THRESHOLDS, emitTelemetryHeartbeat } from '../shared/telemetry';
+import './surfGuard';
 import './focusSpotlight';
 import './focusScan';
 import './focusFill';
@@ -172,7 +175,7 @@ function isFinalSubmitElement(el: Element): boolean {
   if (el instanceof HTMLButtonElement && el.type.toLowerCase() === 'submit') return true;
   if (el instanceof HTMLInputElement && el.type.toLowerCase() === 'submit') return true;
   const label = `${el.textContent ?? ''} ${el.getAttribute('value') ?? ''} ${el.getAttribute('aria-label') ?? ''}`.toLowerCase();
-  return /\b(submit|send|hand in|turn in|resubmit|place order|confirm|pay now|checkout|complete)\b/.test(label);
+  return /\b(submit|send|hand in|turn in|resubmit|place order|confirm|pay now|checkout|complete|authorize|grant access|allow access|delete account|remove account|transfer|subscribe|upgrade|download)\b/.test(label);
 }
 
 function buildPageContext(): PageContext {
@@ -458,7 +461,7 @@ const CLICKABLE =
 function handleRecordClick(event: MouseEvent): void {
   if (!isRecording) return;
   if (!(event.target instanceof Element)) return;
-  if (event.target.closest('#pandapilot-shadow-root')) return;
+  if (event.target.closest('#pandapilot-shadow-root, #surfie-guard-banner-root')) return;
   let target: Element | null = event.target.closest(CLICKABLE);
   if (!target && event.target instanceof HTMLElement && event.target !== document.body && event.target !== document.documentElement) {
     target = event.target;
@@ -503,7 +506,7 @@ function handleRecordChange(event: Event): void {
 function handleKeydown(event: KeyboardEvent): void {
   if (!isRecording || event.key !== 'Enter' || event.isComposing) return;
   const active = document.activeElement instanceof Element ? document.activeElement : document.body;
-  if (active.closest('#pandapilot-shadow-root')) return;
+  if (active.closest('#pandapilot-shadow-root, #surfie-guard-banner-root')) return;
   if (isSensitiveField(active)) return;
   flushPending();
   // Make sure the typed text is stored as its own step before Enter (the change event may fire late).
@@ -936,6 +939,21 @@ async function replayStep(
     return { ok: true, status: 'executed', matchedText: step.label };
   }
 
+  // Origin Pinning: prevent open-redirect / hijacked tabs from receiving replayed fills, clicks, or uploads
+  if (step.url && !originsMatch(window.location.href, step.url)) {
+    let expectedOrigin = step.url;
+    try {
+      expectedOrigin = new URL(step.url).origin;
+    } catch {
+      /* keep raw url */
+    }
+    return {
+      ok: false,
+      status: 'origin_mismatch',
+      error: `SECURITY GATE ABORTED — Tab origin (${window.location.origin}) does not match recorded workflow origin (${expectedOrigin}).`,
+    };
+  }
+
   const el = await waitForStepElement(step);
   if (!el) {
     return {
@@ -1315,7 +1333,7 @@ function estimateCloudCover(cond: string): number {
 }
 
 async function scrapeBriefing(source: 'calendar' | 'weather' | 'classroom'): Promise<{ items: string[] }> {
-  const clean = (s?: string | null) => (s ?? '').replace(/\s+/g, ' ').trim();
+  const clean = (s?: string | null) => sanitizeUntrustedTextForLlm(s ?? '').replace(/\s+/g, ' ').trim();
 
   if (source === 'weather') {
     const tempEl = Array.from(document.querySelectorAll('#wob_tm')).find((el) => isRenderedElement(el)) ?? document.querySelector('#wob_tm');
@@ -1451,6 +1469,20 @@ async function scrapeBriefing(source: 'calendar' | 'weather' | 'classroom'): Pro
     .filter(Boolean);
 
   return { items: Array.from(new Set(formattedDeadlines)).slice(0, 8) };
+}
+
+// Lightweight active-tab heartbeat for Surfie's real-time Health tab (~15s while tab is visible)
+if (window.top === window) {
+  const sendTabHeartbeat = () => {
+    if (document.visibilityState === 'visible') {
+      void emitTelemetryHeartbeat('tab', window.location.hostname || undefined);
+    }
+  };
+  sendTabHeartbeat();
+  window.setInterval(sendTabHeartbeat, HEALTH_THRESHOLDS.heartbeatIntervalMs);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') sendTabHeartbeat();
+  });
 }
 
 chrome.runtime.onMessage.addListener((message: PandaMessage, _sender, sendResponse) => {

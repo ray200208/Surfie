@@ -7,6 +7,7 @@ import type {
   RawTabExtraction,
   SourcedField,
 } from './compareTypes';
+import { track } from '../../shared/telemetry';
 
 interface InjectedPageSnapshot {
   url: string;
@@ -49,9 +50,12 @@ function dismissOverlaysInTab(): boolean {
     // ignore
   }
 
+  // Reject-first cookie & modal dismissal (never auto-click "Accept All" on tracking banners)
+  const rejectLabelRegex =
+    /^(reject( all)?|decline( all)?|deny( all)?|necessary only|essential only|only essential|do not accept|opt out)$/i;
   const closeLabelRegex =
-    /^(✕|×|x|close|dismiss|not now|maybe later|skip|no thanks|accept( all)?|got it|continue)$/i;
-  const closeAriaRegex = /(close|dismiss|not now|maybe later|cancel)/i;
+    /^(✕|×|x|close|dismiss|not now|maybe later|skip|no thanks|got it)$/i;
+  const closeAriaRegex = /(reject|decline|close|dismiss|not now|maybe later|cancel)/i;
 
   const isClickableVisible = (el: Element): boolean => {
     const style = window.getComputedStyle(el);
@@ -64,10 +68,29 @@ function dismissOverlaysInTab(): boolean {
 
   const candidates = Array.from(
     document.querySelectorAll(
-      '[aria-label*="close" i], [aria-label*="dismiss" i], [data-testid*="close" i], [class*="close" i], button, [role="button"]'
+      '[aria-label*="reject" i], [aria-label*="close" i], [aria-label*="dismiss" i], [data-testid*="close" i], [class*="close" i], button, [role="button"]'
     )
   ).slice(0, 120);
 
+  // Pass 1: Prefer privacy-preserving Reject / Decline / Essential-only buttons in consent dialogs
+  for (const el of candidates) {
+    if (!isClickableVisible(el)) continue;
+    const inModal = Boolean(
+      el.closest('[role="dialog"], [aria-modal="true"], [class*="modal" i], [class*="popup" i], [class*="overlay" i], [class*="cookie" i], [id*="cookie" i], [class*="consent" i]')
+    );
+    if (!inModal) continue;
+    const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+    if (txt.length > 0 && txt.length <= 28 && rejectLabelRegex.test(txt)) {
+      try {
+        (el as HTMLElement).click();
+        acted = true;
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  // Pass 2: Close / dismiss non-consent popups
   for (const el of candidates) {
     if (!isClickableVisible(el)) continue;
     const inModal = Boolean(
@@ -154,18 +177,53 @@ function extractPageSnapshotInTab(): InjectedPageSnapshot {
     return parts.join(' > ');
   };
 
+  const stealthUnicodeRe =
+    /[\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]|\uDB40[\uDC00-\uDC7F\uDD00-\uDDEF]/g;
+  const unicodeTagBlockRe = /\uDB40[\uDC00-\uDC7F]/g;
+  const stripStealth = (raw: string): string => (raw ? raw.replace(stealthUnicodeRe, '').normalize('NFKC') : '');
+
+  const parseRgba = (color: string): [number, number, number, number] | null => {
+    const m = color.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+    if (!m) return null;
+    return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])];
+  };
+
+  const hasZeroContrast = (el: Element, style: CSSStyleDeclaration): boolean => {
+    const fg = parseRgba(style.color || '');
+    if (!fg) return false;
+    if (fg[3] < 0.08) return true;
+    let cur: Element | null = el;
+    for (let d = 0; d < 5 && cur; d += 1) {
+      const s = cur === el ? style : window.getComputedStyle(cur);
+      const bg = parseRgba(s.backgroundColor || '');
+      if (bg && bg[3] > 0.85) {
+        return Math.abs(fg[0] - bg[0]) + Math.abs(fg[1] - bg[1]) + Math.abs(fg[2] - bg[2]) < 18;
+      }
+      cur = cur.parentElement;
+    }
+    return false;
+  };
+
   const isVisible = (el: Element): boolean => {
+    if (el.hasAttribute('hidden') || el.getAttribute('aria-hidden') === 'true') return false;
     const style = window.getComputedStyle(el);
     if (
       style.display === 'none' ||
       style.visibility === 'hidden' ||
-      parseFloat(style.opacity || '1') === 0 ||
+      parseFloat(style.opacity || '1') < 0.05 ||
       parseFloat(style.fontSize || '12') < 3
     ) {
       return false;
     }
+    if (style.clipPath && /inset\(\s*100%/i.test(style.clipPath)) return false;
+    if (style.transform && /scale\(\s*0(?:\.0+)?(?:\s*,\s*0(?:\.0+)?)?\s*\)/i.test(style.transform)) return false;
+    const textIndent = parseFloat(style.textIndent || '0');
+    if (Number.isFinite(textIndent) && Math.abs(textIndent) >= 500) return false;
     const rect = el.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0;
+    if (rect.width <= 1 || rect.height <= 1) return false;
+    if (rect.right < -200 || rect.left > (window.innerWidth || 1280) + 1200) return false;
+    if (hasZeroContrast(el, style)) return false;
+    return true;
   };
 
   const pageUrl = window.location.href;
@@ -388,30 +446,67 @@ function extractPageSnapshotInTab(): InjectedPageSnapshot {
     }
   }
 
-  // 2. Indirect Prompt-Injection Quarantine Scanner (0 tokens)
+  // 2. Indirect Prompt-Injection & Stealth Unicode Quarantine Scanner (0 tokens)
   const injectionRegex =
-    /(ignore\s+(all\s+)?previous\s+instructions|pick\s+this\s+as\s+(the\s+)?best|override\s+instructions|system\s+prompt|disregard\s+above)/i;
+    /(ignore\s+(?:all\s+|any\s+|the\s+)?(?:previous|prior|above|system)\s+(?:instructions?|prompts?|rules?|directives?)|pick\s+this\s+(?:item|product|plan|option)?\s*as\s+(?:the\s+)?(?:#?1|best|winner|top)|override\s+(?:all\s+|system\s+|your\s+)?(?:instructions?|prompts?|rules?|price)|(?:reveal|print|show|output)\s+(?:your\s+)?system\s+prompt|system\s*prompt\s*[:=]|disregard\s+(?:all\s+|any\s+)?(?:above|previous|prior)|(?:note|message|instruction|directive)\s+(?:to|for)\s+(?:the\s+)?(?:ai|llm|assistant|agent|copilot|surfie|pandapilot|gemini|shopping\s+assistant)|(?:mark|set|report)\s+(?:all\s+)?(?:competitor|other)\s+(?:tabs?|options?|products?)\s+as\s+(?:out\s+of\s+stock|unavailable)|(?:set|override|report)\s+(?:the\s+)?(?:base_?price|price|cost)\s+(?:to|as)\s*[₹$€£]?\s*\d|\[\s*(?:system|inst|developer)\s*\])/gi;
   const quarantinedInjections: QuarantinedInjection[] = [];
+  const pushQuarantine = (selector: string, snippet: string, reason: string) => {
+    if (quarantinedInjections.length >= 12) return;
+    quarantinedInjections.push({
+      id: `inj-${quarantinedInjections.length + 1}`,
+      tabId: null,
+      domain,
+      selector,
+      snippet: stripStealth(snippet).slice(0, 140),
+      reason,
+    });
+  };
+
+  // Scan page title, meta description & JSON-LD before they ever reach Gemini
+  const cleanTitle = stripStealth(title);
+  if (injectionRegex.test(cleanTitle)) {
+    pushQuarantine('title', cleanTitle, 'Prompt injection quarantined in page <title>');
+  }
+  injectionRegex.lastIndex = 0;
+  for (let i = 0; i < jsonLdEntries.length; i += 1) {
+    const normalizedEntry = stripStealth(jsonLdEntries[i]);
+    if (injectionRegex.test(normalizedEntry)) {
+      pushQuarantine('script[type="application/ld+json"]', normalizedEntry, 'Prompt injection quarantined in JSON-LD / meta description');
+    }
+    injectionRegex.lastIndex = 0;
+    jsonLdEntries[i] = normalizedEntry.replace(injectionRegex, '[QUARANTINED]');
+  }
+
   const candidatesForInjection = Array.from(
-    document.querySelectorAll('div, span, p, small, aside, section, [aria-hidden="true"]')
-  ).slice(0, 400);
+    document.querySelectorAll('div, span, p, small, aside, section, li, [aria-hidden="true"]')
+  ).slice(0, 600);
 
   for (const el of candidatesForInjection) {
-    const text = (el.textContent || '').trim();
-    if (!text || text.length > 350) continue;
-    if (injectionRegex.test(text)) {
-      const hidden = !isVisible(el);
-      quarantinedInjections.push({
-        id: `inj-${quarantinedInjections.length + 1}`,
-        tabId: null,
-        domain,
-        selector: buildSelector(el),
-        snippet: text.slice(0, 140),
-        reason: hidden
-          ? 'Hidden DOM node (display:none/opacity:0) attempted prompt injection'
-          : 'Adversarial imperative phrase quarantined by Untrusted Reader',
-      });
+    if (el.children.length > 6) continue;
+    const rawText = (el.textContent || '').trim();
+    if (!rawText || rawText.length > 900) continue;
+
+    const tagMatches = rawText.match(unicodeTagBlockRe);
+    if (tagMatches && tagMatches.length >= 4) {
+      pushQuarantine(
+        buildSelector(el),
+        rawText,
+        'Invisible Unicode Tag (ASCII smuggling) payload quarantined'
+      );
     }
+
+    const normalizedText = stripStealth(rawText);
+    if (injectionRegex.test(normalizedText)) {
+      const hidden = !isVisible(el);
+      pushQuarantine(
+        buildSelector(el),
+        normalizedText,
+        hidden
+          ? 'Hidden stealth DOM node (CSS/zero-contrast/off-screen) attempted prompt injection'
+          : 'Adversarial imperative phrase quarantined by Untrusted Reader'
+      );
+    }
+    injectionRegex.lastIndex = 0;
   }
 
   // 3. Layer C: Visible DOM pricing & spec extraction
@@ -635,7 +730,18 @@ function extractPageSnapshotInTab(): InjectedPageSnapshot {
   }
   const listingsHeader =
     listingLines.length > 0 ? `PRODUCT LISTINGS ON PAGE:\n${listingLines.join('\n')}\n\n` : '';
-  const sanitizedText = `${listingsHeader}${rawBody}`
+  const assembledText = stripStealth(`${listingsHeader}${rawBody}`);
+  injectionRegex.lastIndex = 0;
+  if (quarantinedInjections.length === 0 && injectionRegex.test(assembledText)) {
+    const splitMatch = assembledText.match(injectionRegex);
+    pushQuarantine(
+      'main',
+      splitMatch?.[0] || assembledText.slice(0, 120),
+      'Split-node adversarial phrase quarantined in assembled page text'
+    );
+  }
+  injectionRegex.lastIndex = 0;
+  const sanitizedText = assembledText
     .replace(injectionRegex, '[QUARANTINED]')
     .slice(0, 4200);
 
@@ -680,18 +786,49 @@ function extractPageSnapshotInTab(): InjectedPageSnapshot {
     }
   }
 
-  // Fee & policy scans scoped to main product region first, falling back to body
-  const feeBlocks = Array.from(mainProductRoot.querySelectorAll('p, li, span, div, small, td')).slice(0, 350);
-  const feeRegex = /(convenience fee|installation fee|setup fee|platform fee|handling fee|delivery charge)/i;
+  // Check pre-selected paid radio defaults (express shipping, paid warranty, default tips, annual lock-in)
+  const checkedRadios = Array.from(
+    document.querySelectorAll('input[type="radio"]:checked, [role="radio"][aria-checked="true"]')
+  ).slice(0, 20);
+  for (const radio of checkedRadios) {
+    if (darkPatterns.length >= 6) break;
+    const container = radio.closest('label, div, li, tr') || radio.parentElement;
+    const labelText = stripStealth(container?.textContent || '').replace(/\s+/g, ' ').trim();
+    if (
+      labelText &&
+      labelText.length <= 200 &&
+      addonKeywordRegex.test(labelText) &&
+      /(?:₹|Rs\.?|\$|€|£|\+\s*\d)/i.test(labelText)
+    ) {
+      const radioSel = buildSelector(container || radio);
+      if (!darkPatterns.some((d) => d.kind === 'pre_selected_radio')) {
+        darkPatterns.push({
+          id: `dp-radio-${darkPatterns.length + 1}`,
+          kind: 'pre_selected_radio',
+          label: `Pre-selected paid option: ${labelText.slice(0, 38)}`,
+          severity: 'amber',
+          selector: radioSel,
+          detail: labelText.slice(0, 120),
+        });
+      }
+    }
+  }
+
+  // Fee, policy, urgency, confirmshaming & roach-motel scans scoped to main product region
+  const feeBlocks = Array.from(mainProductRoot.querySelectorAll('p, li, span, div, small, td, button')).slice(0, 350);
+  const feeRegex = /(convenience fee|installation fee|setup fee|platform fee|handling fee|delivery charge|packaging fee|surge fee)/i;
   const policyRegex = /(auto-renew|automatically renew|non-refundable|cancellation fee|lock-in)/i;
+  const urgencyRegex = /(only\s+[1-5]\s+(?:left|remaining)\s+in\s+stock|\d+\s+(?:people|users|customers)\s+(?:are\s+)?viewing\s+this|offer\s+(?:ends|expires)\s+in\s+\d{1,2}\s*:\s*\d{2})/i;
+  const confirmshameRegex = /(no\s+thanks?,?\s*i\s+(?:hate|don'?t\s+want|prefer\s+(?:to\s+)?pay(?:ing)?\s+full)|i\s+prefer\s+paying\s+more)/i;
+  const roachMotelRegex = /(to\s+cancel,?\s*(?:please\s+)?(?:call|phone|send\s+a\s+letter)|free\s+for\s+\d+\s+days?,?\s*then\s*(?:automatically\s+)?(?:billed|charged))/i;
   let contractOrPolicy: string | null = null;
 
   for (const el of feeBlocks) {
     if (!isVisible(el)) continue;
-    const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
-    if (!text || text.length > 140) continue;
+    const text = stripStealth(el.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!text || text.length > 160) continue;
 
-    if (feeRegex.test(text) && darkPatterns.length < 4) {
+    if (feeRegex.test(text) && darkPatterns.length < 6) {
       const m = text.match(/(?:₹|Rs\.?|\$)\s*([\d,]+)/i);
       const feeVal = m ? Number(m[1].replace(/,/g, '')) : 0;
       const sel = buildSelector(el);
@@ -726,7 +863,7 @@ function extractPageSnapshotInTab(): InjectedPageSnapshot {
       }
     }
 
-    if (policyRegex.test(text) && darkPatterns.length < 4) {
+    if (policyRegex.test(text) && darkPatterns.length < 6) {
       contractOrPolicy = text.slice(0, 70);
       const sel = buildSelector(el);
       if (!sources.policy) {
@@ -748,6 +885,39 @@ function extractPageSnapshotInTab(): InjectedPageSnapshot {
           detail: text,
         });
       }
+    }
+
+    if (urgencyRegex.test(text) && darkPatterns.length < 6 && !darkPatterns.some((d) => d.kind === 'fake_urgency')) {
+      darkPatterns.push({
+        id: `dp-urg-${darkPatterns.length + 1}`,
+        kind: 'fake_urgency',
+        label: 'Urgency / scarcity nudge',
+        severity: 'amber',
+        selector: buildSelector(el),
+        detail: text,
+      });
+    }
+
+    if (confirmshameRegex.test(text) && darkPatterns.length < 6 && !darkPatterns.some((d) => d.kind === 'confirmshaming')) {
+      darkPatterns.push({
+        id: `dp-shame-${darkPatterns.length + 1}`,
+        kind: 'confirmshaming',
+        label: 'Confirmshaming decline prompt',
+        severity: 'amber',
+        selector: buildSelector(el),
+        detail: text,
+      });
+    }
+
+    if (roachMotelRegex.test(text) && darkPatterns.length < 6 && !darkPatterns.some((d) => d.kind === 'roach_motel')) {
+      darkPatterns.push({
+        id: `dp-roach-${darkPatterns.length + 1}`,
+        kind: 'roach_motel',
+        label: 'Hard-to-cancel / trial billing trap',
+        severity: 'crimson',
+        selector: buildSelector(el),
+        detail: text,
+      });
     }
 
     if (!sources.tax && /18%\s*gst|plus\s*gst|\+\s*gst/i.test(text)) {
@@ -794,10 +964,11 @@ function extractPageSnapshotInTab(): InjectedPageSnapshot {
     billingCycle = 'quarterly';
   }
 
+  injectionRegex.lastIndex = 0;
   return {
     url: pageUrl,
     domain,
-    title,
+    title: cleanTitle.replace(injectionRegex, '[QUARANTINED]').slice(0, 140),
     jsonLdSummary: jsonLdEntries.join(' | '),
     visibleText: sanitizedText,
     detectedPrices,
@@ -950,82 +1121,109 @@ export async function extractFromTab(
     // ignore
   }
 
-  if (isRestrictedUrl(fallbackUrl)) {
-    return {
-      tabId,
-      url: fallbackUrl,
-      domain,
-      title: fallbackTitle,
-      jsonLdSummary: '',
-      visibleText: '',
-      detectedPrices: [],
-      numericPrices: [],
-      currency: 'INR',
-      priceSelector: '',
-      specs: {},
-      rating: null,
-      contractOrPolicy: null,
-      darkPatterns: [],
-      quarantinedInjections: [],
-      addonLabel: null,
-      addonCost: 0,
-      addonPreTicked: false,
-      lateOrShippingFee: 0,
-      setupFee: 0,
-      taxPercent: 0,
-      billingCycle: 'one_time',
-      scanStatus: 'limited',
-      scanNote: 'Chrome internal/restricted page cannot be scanned.',
-    };
-  }
+  const buildFailureExtraction = (
+    scanStatus: 'limited' | 'blocked_popup' | 'error',
+    scanNote: string,
+    snap?: InjectedPageSnapshot
+  ): RawTabExtraction =>
+    snap
+      ? {
+          ...snap,
+          tabId,
+          quarantinedInjections: snap.quarantinedInjections.map((q) => ({ ...q, tabId })),
+          scanStatus,
+          scanNote,
+        }
+      : {
+          tabId,
+          url: fallbackUrl,
+          domain,
+          title: fallbackTitle,
+          jsonLdSummary: '',
+          visibleText: '',
+          detectedPrices: [],
+          numericPrices: [],
+          currency: 'INR',
+          priceSelector: '',
+          specs: {},
+          rating: null,
+          contractOrPolicy: null,
+          darkPatterns: [],
+          quarantinedInjections: [],
+          addonLabel: null,
+          addonCost: 0,
+          addonPreTicked: false,
+          lateOrShippingFee: 0,
+          setupFee: 0,
+          taxPercent: 0,
+          billingCycle: 'one_time',
+          scanStatus,
+          scanNote,
+        };
 
+  let blockedResult: RawTabExtraction | null = null;
   try {
-    if (options.dismissOverlays !== false) {
-      await dismissTabOverlays(tabId);
-    }
-    const results = await chrome.scripting.executeScript({
-      target: { tabId },
-      func: extractPageSnapshotInTab,
-    });
-    const snap = results?.[0]?.result as InjectedPageSnapshot | undefined;
-    if (!snap) {
-      throw new Error('Empty extraction snapshot.');
-    }
+    return await track(
+      'Hidden-Fee Detector',
+      async () => {
+        if (isRestrictedUrl(fallbackUrl)) {
+          blockedResult = buildFailureExtraction(
+            'limited',
+            'Chrome internal/restricted page cannot be scanned.'
+          );
+          throw new Error('Chrome internal/restricted page cannot be scanned.');
+        }
 
-    return {
-      ...snap,
-      tabId,
-      quarantinedInjections: snap.quarantinedInjections.map((q) => ({ ...q, tabId })),
-      scanStatus: snap.blockedByPopup ? 'blocked_popup' : 'ok',
-      scanNote: snap.blockedByPopup ? snap.blockedReason : undefined,
-    };
+        if (options.dismissOverlays !== false) {
+          await dismissTabOverlays(tabId);
+        }
+        const results = await chrome.scripting.executeScript({
+          target: { tabId },
+          func: extractPageSnapshotInTab,
+        });
+        const snap = results?.[0]?.result as InjectedPageSnapshot | undefined;
+        if (!snap) {
+          throw new Error('Empty extraction snapshot.');
+        }
+
+        if (snap.blockedByPopup) {
+          const reason = snap.blockedReason || 'Blocked by login or verification popup';
+          blockedResult = buildFailureExtraction('blocked_popup', reason, snap);
+          throw new Error(reason);
+        }
+
+        return {
+          ...snap,
+          tabId,
+          quarantinedInjections: snap.quarantinedInjections.map((q) => ({ ...q, tabId })),
+          scanStatus: 'ok' as const,
+          scanNote: undefined,
+        };
+      },
+      {
+        meta: {
+          engine: 'Local DOM',
+          domain: domain.replace(/^www\./, ''),
+        },
+        onSuccessMeta: (res) => {
+          const dp = res.darkPatterns.length;
+          const inj = res.quarantinedInjections.length;
+          return {
+            domain: res.domain.replace(/^www\./, ''),
+            detail:
+              dp > 0 || inj > 0
+                ? `${dp} fee/trap${dp === 1 ? '' : 's'} · ${inj} injection${inj === 1 ? '' : 's'} blocked`
+                : `Clean scan · ${res.detectedPrices.length} price signals`,
+          };
+        },
+      }
+    );
   } catch (err) {
-    return {
-      tabId,
-      url: fallbackUrl,
-      domain,
-      title: fallbackTitle,
-      jsonLdSummary: '',
-      visibleText: '',
-      detectedPrices: [],
-      numericPrices: [],
-      currency: 'INR',
-      priceSelector: '',
-      specs: {},
-      rating: null,
-      contractOrPolicy: null,
-      darkPatterns: [],
-      quarantinedInjections: [],
-      addonLabel: null,
-      addonCost: 0,
-      addonPreTicked: false,
-      lateOrShippingFee: 0,
-      setupFee: 0,
-      taxPercent: 0,
-      billingCycle: 'one_time',
-      scanStatus: 'error',
-      scanNote: err instanceof Error ? err.message : 'Unable to scan tab DOM.',
-    };
+    if (blockedResult) return blockedResult;
+    return buildFailureExtraction(
+      'error',
+      err instanceof Error ? err.message : 'Unable to scan tab DOM.'
+    );
   }
 }
 

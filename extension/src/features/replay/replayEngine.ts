@@ -4,7 +4,7 @@ import type { DailyBriefingData, PageSnapshot, WorkflowRecipe, WorkflowStep } fr
 
 export type StepStatus = 'pending' | 'running' | 'awaiting' | 'completed' | 'failed' | 'skipped';
 
-const HIGH_STAKES = /(submit|send\b|hand\s*in|turn\s*in|resubmit|place\s*order|checkout|pay\b|pay\s*now|buy\s*now|confirm\s*order|purchase|book\s*now|finali[sz]e)/i;
+const HIGH_STAKES = /(submit|send\b|hand\s*in|turn\s*in|resubmit|place\s*order|checkout|pay\b|pay\s*now|buy\s*now|confirm\s*order|purchase|book\s*now|finali[sz]e|authorize|grant\s+access|allow\s+access|delete\s+account|remove\s+account|transfer|subscribe|upgrade|download)/i;
 const SENSITIVE = /(password|passwd|pwd|otp|cvv|cvc|pin\b|card.?number)/i;
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));

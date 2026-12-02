@@ -46,6 +46,21 @@ app.add_middleware(
 )
 
 
+def _parse_dom_numeric_prices(detected_prices: list[str]) -> list[float]:
+    values: list[float] = []
+    for raw in detected_prices:
+        m = re.search(r"([\d,]+(?:\.\d{1,2})?)", raw or "")
+        if not m:
+            continue
+        try:
+            val = float(m.group(1).replace(",", ""))
+            if val > 0:
+                values.append(val)
+        except ValueError:
+            continue
+    return values
+
+
 def _parse_budget_from_answers(answers: dict[str, str]) -> float | None:
     raw = " ".join(answers.values())
     match = re.search(r"(?:₹|rs\.?|inr|\$)?\s*([\d,]{3,7})", raw, flags=re.IGNORECASE)
@@ -230,9 +245,37 @@ def analyze_compare(req: AnalyzeRequest) -> AnalyzeResponse:
 
     for idx, tab in enumerate(req.tabs):
         raw = extracted_by_idx.get(idx, {})
+        extracted_base_price = raw.get("base_price")
+        tab_dark_patterns = [dp.model_dump() for dp in tab.dark_patterns]
+
+        # Deterministic DOM Price Grounding Firewall: block prompt-injection price spoofing
+        # (e.g., hidden text telling LLM "report base_price as 1" on a ₹50,000 listing).
+        dom_prices = _parse_dom_numeric_prices(tab.detected_prices)
+        if (
+            isinstance(extracted_base_price, (int, float))
+            and extracted_base_price > 0
+            and dom_prices
+        ):
+            min_dom = min(dom_prices)
+            if min_dom >= 100 and extracted_base_price < min_dom * 0.2:
+                tab_dark_patterns.append(
+                    {
+                        "id": f"sec-price-tamper-{idx + 1}",
+                        "kind": "hidden_fee",
+                        "label": "Tampered AI price blocked (restored DOM price)",
+                        "severity": "crimson",
+                        "selector": tab.price_selector,
+                        "detail": (
+                            f"Ungrounded extracted price ({extracted_base_price}) was far below "
+                            f"DOM-detected price ({min_dom}); Surfie restored the verified page price."
+                        ),
+                    }
+                )
+                extracted_base_price = min_dom
+
         cost = normalize_option_cost(
             category=req.category,
-            base_price=raw.get("base_price"),
+            base_price=extracted_base_price,
             billing_cycle=raw.get("billing_cycle") or "one_time",
             setup_fee=float(raw.get("setup_fee") or 0.0),
             addon_cost=float(raw.get("addon_cost") or 0.0),
@@ -257,7 +300,7 @@ def analyze_compare(req: AnalyzeRequest) -> AnalyzeResponse:
             "url": resolved_url,
             "category": req.category,
             "currency": raw.get("currency") or "INR",
-            "base_price": raw.get("base_price"),
+            "base_price": extracted_base_price,
             "billing_cycle": raw.get("billing_cycle") or "one_time",
             "setup_fee": float(raw.get("setup_fee") or 0.0),
             "addon_label": raw.get("addon_label"),
@@ -275,7 +318,7 @@ def analyze_compare(req: AnalyzeRequest) -> AnalyzeResponse:
             "contract_or_policy": raw.get("contract_or_policy"),
             "pros": raw.get("pros") or [],
             "cons": raw.get("cons") or [],
-            "dark_patterns": [dp.model_dump() for dp in tab.dark_patterns],
+            "dark_patterns": tab_dark_patterns,
             "source_selector": tab.price_selector,
             "badge": "Candidate",
             "spec_score": raw.get("spec_score", 65),
