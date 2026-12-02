@@ -7,10 +7,18 @@ import type {
   VisibleDomElement,
   WorkflowStep,
 } from './types';
+import type { PageSecurityReport } from './securityTypes';
+import type { TelemetryEvent, TelemetryHeartbeat } from './telemetry';
 
 export interface ReplayStepResult {
   ok: boolean;
-  status: 'executed' | 'skipped_sensitive' | 'requires_confirmation' | 'label_mismatch' | 'not_found';
+  status:
+    | 'executed'
+    | 'skipped_sensitive'
+    | 'requires_confirmation'
+    | 'label_mismatch'
+    | 'origin_mismatch'
+    | 'not_found';
   matchedText?: string;
   /** Unique selector for a resolved `<input type="file">` (used by chrome.debugger DOM.setFileInputFiles). */
   resolvedSelector?: string;
@@ -19,6 +27,11 @@ export interface ReplayStepResult {
 
 export type PandaMessage =
   | { type: 'PING_PAGE' }
+  | { type: 'SCAN_PAGE_SECURITY' }
+  | { type: 'SECURITY_REPORT_UPDATED'; payload: PageSecurityReport }
+  | { type: 'OPEN_SAFETY_WINDOW'; payload?: { tabId?: number | null; report?: PageSecurityReport | null } }
+  | { type: 'TELEMETRY_RECORD_EVENT'; payload: TelemetryEvent }
+  | { type: 'TELEMETRY_HEARTBEAT'; payload: TelemetryHeartbeat }
   | { type: 'HIGHLIGHT_ELEMENT'; payload: HighlightTarget }
   | { type: 'CLEAR_HIGHLIGHTS' }
   | { type: 'EXTRACT_VISIBLE_DOM' }
@@ -45,6 +58,7 @@ export type PandaMessage =
 
 export interface PandaResponseMap {
   PING_PAGE: PageContext;
+  SCAN_PAGE_SECURITY: PageSecurityReport;
   HIGHLIGHT_ELEMENT: { ok: boolean; matchedSelector?: string; error?: string };
   CLEAR_HIGHLIGHTS: { ok: boolean };
   EXTRACT_VISIBLE_DOM: { elements: VisibleDomElement[]; url: string };
