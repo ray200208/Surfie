@@ -57,17 +57,19 @@ python scripts/brownie/install_hooks.py
 ## Recent Progress (Live Commit Changelog)
 
 ### New Features (`whack`)
+- `be4a859` add main, guard, and related files
 - `b3697c1` add forms map, parking categorize, and Kannada voice backend routes
 - `dc6466c` iframe navigation, trusted debugger clicks, file upload, and parameterized assignment replay
-- `1947d1e` add smart page navigation and crawl service for automated discovery
 - `e615e8b` Google Classroom iframe upload, trustedClickViaDebugger, and quick-upload splice
-- `28fe72e` add Daily Briefing workflow, weather 3h rating, missing assignments, and upload/submit fixes
 
 ### AI & ML (`brainwave`)
 - `55e6e42` improve AI handling in gemini service
+- `13333b6` improve AI handling in gemini service
 
 ### UI & UX Polish (`polish`)
 - `dbdabce` refine icon128, icon16, and related files UI and usability
+- `4a83416` refine compare panel, discovery panel, and related files UI and usab
+- `22f8840` refine forms panel and focus panel UI and usability
 
 ### Bug Fixes (`unbreak`)
 - `1771efd` fix issues in main, package lock, and related files
@@ -75,4 +77,10 @@ python scripts/brownie/install_hooks.py
 
 ### Architecture & Tooling (`blueprint`)
 - `9ead290` organize schemas, extension manifest, and related files
-- `dbe58db` organize extension manifest, messages, and related files
+- `cdd89e5` organize compare types, messages, and related files
+- `05868a6` organize types
+- `8b43e75` organize types
+
+### Testing & Validation (`checkpoint`)
+- `e369d26` add checks for test security firewall, surf guard.test, and related
+- `d4cf5ee` add checks for forms arena.test
