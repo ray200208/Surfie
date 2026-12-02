@@ -9,6 +9,10 @@ import {
 import { getSensitiveFieldReason } from './fieldSafety';
 import type { ScannedField } from './scanMessages';
 import { FOCUS_VAULT_KEYS, type FocusVaultKey } from './types';
+import {
+  sanitizeAiFormOutputText,
+  sanitizeUntrustedTextForLlm,
+} from '../../../shared/securitySanitizer';
 
 export type NanoAvailability = 'available' | 'downloadable' | 'downloading' | 'unavailable';
 
@@ -100,19 +104,12 @@ export async function triggerNanoDownload(
   }
 }
 
-function stripHtmlAndControlChars(raw: unknown): string | undefined {
-  if (typeof raw !== 'string') return undefined;
-  const cleaned = raw
-    .replace(/<[^>]*>/g, ' ')
-    .replace(/[\r\n\t]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 96);
-  return cleaned || undefined;
+function stripHtmlAndControlChars(raw: unknown, maxLen = 96): string | undefined {
+  return sanitizeAiFormOutputText(raw, maxLen).value;
 }
 
 export function scrubPotentialPiiText(raw: string): string {
-  return raw
+  return sanitizeUntrustedTextForLlm(raw)
     .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted-email]')
     .replace(/(?:\+?\d[\d\s().-]{7,}\d)/g, (match) => {
       const digits = match.replace(/\D/g, '');
@@ -347,13 +344,17 @@ async function classifyWithGeminiFlash(
           : vaultKey === 'none'
             ? 0
             : 0.85;
+      const cleanLabelRes = sanitizeAiFormOutputText(item.clean_label, 96);
+      const groupTitleRes = sanitizeAiFormOutputText(item.group_title, 60);
+      const questionRes = sanitizeAiFormOutputText(item.question, 160);
+      const outputHijacked = cleanLabelRes.blocked || groupTitleRes.blocked || questionRes.blocked;
       results.set(item.id, {
         id: item.id,
-        vaultKey,
-        cleanLabel: stripHtmlAndControlChars(item.clean_label),
-        groupTitle: stripHtmlAndControlChars(item.group_title),
-        question: stripHtmlAndControlChars(item.question),
-        confidence: numericConfidence,
+        vaultKey: outputHijacked ? 'none' : vaultKey,
+        cleanLabel: cleanLabelRes.value,
+        groupTitle: groupTitleRes.value,
+        question: questionRes.value,
+        confidence: outputHijacked ? 0 : numericConfidence,
         provider: 'gemini-flash',
       });
     }

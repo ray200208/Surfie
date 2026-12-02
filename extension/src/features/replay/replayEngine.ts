@@ -4,7 +4,7 @@ import type { DailyBriefingData, PageSnapshot, WorkflowRecipe, WorkflowStep } fr
 
 export type StepStatus = 'pending' | 'running' | 'awaiting' | 'completed' | 'failed' | 'skipped';
 
-const HIGH_STAKES = /(submit|send\b|hand\s*in|turn\s*in|resubmit|place\s*order|checkout|pay\b|pay\s*now|buy\s*now|confirm\s*order|purchase|book\s*now|finali[sz]e)/i;
+const HIGH_STAKES = /(submit|send\b|hand\s*in|turn\s*in|resubmit|place\s*order|checkout|pay\b|pay\s*now|buy\s*now|confirm\s*order|purchase|book\s*now|finali[sz]e|authorize|grant\s+access|allow\s+access|delete\s+account|remove\s+account|transfer|subscribe|upgrade|download)/i;
 const SENSITIVE = /(password|passwd|pwd|otp|cvv|cvc|pin\b|card.?number)/i;
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -355,21 +355,68 @@ export async function ensureStartingTab(
 export async function ensureStepPage(
   step: WorkflowStep,
   isAborted: () => boolean,
-  targetTabId?: number
+  targetTabId?: number,
+  preventAssignmentUrlOverwrite = false
 ): Promise<number | undefined> {
   if (!step.url) return targetTabId;
-  const end = Date.now() + 4000;
+  const isClassroomDetailsStep = /classroom\.google\.com\/.*\/a\/[^/]+\/details/i.test(step.url);
+  const waitMs = isClassroomDetailsStep ? 8000 : 4000;
+  const startMs = Date.now();
+  const end = startMs + waitMs;
+  let triedViewInstructions = false;
+
   while (Date.now() < end) {
     if (isAborted()) return targetTabId;
     const tab = targetTabId !== undefined ? await chrome.tabs.get(targetTabId).catch(() => undefined) : await getActiveTab();
     const bothClassroomDetails =
       Boolean(tab?.url && /classroom\.google\.com\/.*\/a\/[^/]+\/details/i.test(tab.url)) &&
-      /classroom\.google\.com\/.*\/a\/[^/]+\/details/i.test(step.url);
+      isClassroomDetailsStep;
     if (tab && (pageMatchesStep(tab.url, step.url) || bothClassroomDetails)) {
       if (tab.id !== undefined) await waitForTabLoaded(tab.id);
       return tab.id;
     }
+
+    // If user clicked an assignment on Classroom Classwork, it may expand an accordion
+    // showing a "View instructions" link instead of immediately navigating to `/details`.
+    if (
+      isClassroomDetailsStep &&
+      !triedViewInstructions &&
+      Date.now() - startMs >= 1500 &&
+      tab?.id !== undefined &&
+      tab.url &&
+      /classroom\.google\.com\/.*\/(w|c)\//i.test(tab.url) &&
+      !/\/details/i.test(tab.url)
+    ) {
+      triedViewInstructions = true;
+      try {
+        const res = await sendToTab(tab.id, {
+          type: 'REPLAY_STEP',
+          payload: {
+            step: {
+              action: 'click',
+              selector: '',
+              targetText: 'View instructions',
+              label: 'View instructions',
+              target: { tag: 'a', text: 'View instructions' },
+            },
+            confirmed: false,
+          },
+        });
+        if (res.ok && res.clickPoint) {
+          await trustedClickViaDebugger(tab.id, res.clickPoint.x, res.clickPoint.y, res.clickPoint.frameUrl);
+        }
+      } catch {
+        /* ignore if View instructions isn't present */
+      }
+    }
+
     await nextTabEvent(300);
+  }
+
+  if (preventAssignmentUrlOverwrite && isClassroomDetailsStep) {
+    throw new Error(
+      'Could not open the selected assignment details page. Check that the assignment name matches what is visible on Classroom.'
+    );
   }
 
   const tabs = await chrome.tabs.query({ currentWindow: true });
@@ -409,27 +456,27 @@ export function normalizeUploadPath(raw: string): string {
   return clean;
 }
 
+function collectDocRoots(node: Record<string, unknown> | undefined, out: number[] = []): number[] {
+  if (!node || typeof node !== 'object') return out;
+  if (typeof node.nodeId === 'number' && (node.nodeType === 9 || node.nodeType === 11)) out.push(node.nodeId);
+  if (node.contentDocument && typeof node.contentDocument === 'object') {
+    collectDocRoots(node.contentDocument as Record<string, unknown>, out);
+  }
+  if (Array.isArray(node.children)) {
+    for (const child of node.children) collectDocRoots(child as Record<string, unknown>, out);
+  }
+  if (Array.isArray(node.shadowRoots)) {
+    for (const sr of node.shadowRoots) collectDocRoots(sr as Record<string, unknown>, out);
+  }
+  return out;
+}
+
 /** Helper: attach to a single Debuggee (tabId or OOPIF targetId), find `<input type="file">`, and set files. */
 async function trySetFileOnTarget(
   target: chrome.debugger.Debuggee,
   selector: string,
   filePath: string
 ): Promise<boolean> {
-  const collectDocRoots = (node: Record<string, unknown> | undefined, out: number[] = []): number[] => {
-    if (!node || typeof node !== 'object') return out;
-    if (typeof node.nodeId === 'number' && node.nodeType === 9) out.push(node.nodeId);
-    if (node.contentDocument && typeof node.contentDocument === 'object') {
-      collectDocRoots(node.contentDocument as Record<string, unknown>, out);
-    }
-    if (Array.isArray(node.children)) {
-      for (const child of node.children) collectDocRoots(child as Record<string, unknown>, out);
-    }
-    if (Array.isArray(node.shadowRoots)) {
-      for (const sr of node.shadowRoots) collectDocRoots(sr as Record<string, unknown>, out);
-    }
-    return out;
-  };
-
   let attached = false;
   try {
     await chrome.debugger.attach(target, '1.3');
@@ -487,7 +534,204 @@ async function trySetFileOnTarget(
   }
 }
 
-/** Attach chrome.debugger to set a local file path or `file://` link on `<input type="file">` (including OOPIF iframes). */
+async function clickPointOnAttachedTarget(
+  target: chrome.debugger.Debuggee,
+  x: number,
+  y: number
+): Promise<void> {
+  await chrome.debugger.sendCommand(target, 'Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    x,
+    y,
+    button: 'none',
+  });
+  await sleep(30);
+  await chrome.debugger.sendCommand(target, 'Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    x,
+    y,
+    button: 'left',
+    clickCount: 1,
+  });
+  await sleep(35);
+  await chrome.debugger.sendCommand(target, 'Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    x,
+    y,
+    button: 'left',
+    clickCount: 1,
+  });
+}
+
+/**
+ * Fallback for Google Drive Picker / modern SPA uploaders that create `<input type="file">`
+ * dynamically in memory or open a native chooser via JS on `Browse` click:
+ * Arms `Page.setInterceptFileChooserDialog`, switches to `Upload` tab if needed, clicks `Browse`,
+ * and supplies `filePath` directly to `Page.fileChooserOpened`.
+ */
+async function tryInterceptFileChooserOnTarget(
+  target: chrome.debugger.Debuggee,
+  filePath: string
+): Promise<boolean> {
+  const probeExpression = `(() => {
+    const collectDocs = (doc, offsetX, offsetY, out = []) => {
+      out.push({ doc, offsetX, offsetY });
+      const iframes = doc.querySelectorAll('iframe');
+      for (const fr of iframes) {
+        try {
+          if (fr.contentDocument) {
+            const r = fr.getBoundingClientRect();
+            collectDocs(fr.contentDocument, offsetX + r.left, offsetY + r.top, out);
+          }
+        } catch {}
+      }
+      return out;
+    };
+    const isVisible = (el) => {
+      const s = (el.ownerDocument?.defaultView || window).getComputedStyle(el);
+      if (s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity || '1') === 0) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    const docs = collectDocs(document, 0, 0);
+    for (const { doc, offsetX, offsetY } of docs) {
+      const tabs = Array.from(doc.querySelectorAll('[role="tab"], button, div[aria-selected]'));
+      for (const el of tabs) {
+        if (!isVisible(el)) continue;
+        const txt = (el.textContent || '').trim().toLowerCase();
+        if (txt === 'upload' && el.getAttribute('aria-selected') === 'false') {
+          const r = el.getBoundingClientRect();
+          return { action: 'click_tab', x: Math.round(offsetX + r.left + r.width / 2), y: Math.round(offsetY + r.top + r.height / 2) };
+        }
+      }
+    }
+    for (const { doc } of docs) {
+      if (doc.querySelector('input[type="file"]')) {
+        return { action: 'has_input' };
+      }
+    }
+    const browseExact = /^(browse|browse files|choose file|select files|select files from your device|upload from (your )?computer)$/i;
+    for (const { doc, offsetX, offsetY } of docs) {
+      const btns = Array.from(doc.querySelectorAll('button, [role="button"], a'));
+      const match =
+        btns.find((el) => {
+          if (!isVisible(el)) return false;
+          const lbl = ((el.textContent || '') + ' ' + (el.getAttribute('aria-label') || '')).replace(/\\s+/g, ' ').trim();
+          return browseExact.test(lbl);
+        }) ||
+        btns.find((el) => {
+          if (!isVisible(el)) return false;
+          const lbl = ((el.textContent || '') + ' ' + (el.getAttribute('aria-label') || '')).replace(/\\s+/g, ' ').trim();
+          return /\\bbrowse\\b/i.test(lbl);
+        });
+      if (match) {
+        match.scrollIntoView({ behavior: 'auto', block: 'center' });
+        const r = match.getBoundingClientRect();
+        return { action: 'click_browse', x: Math.round(offsetX + r.left + r.width / 2), y: Math.round(offsetY + r.top + r.height / 2) };
+      }
+    }
+    return null;
+  })()`;
+
+  let attached = false;
+  let onEvent:
+    | ((source: chrome.debugger.DebuggerSession, method: string, params?: object) => void)
+    | null = null;
+
+  try {
+    await chrome.debugger.attach(target, '1.3');
+    attached = true;
+    await chrome.debugger.sendCommand(target, 'DOM.enable').catch(() => { /* ignore */ });
+    await chrome.debugger.sendCommand(target, 'Page.enable');
+    await chrome.debugger.sendCommand(target, 'Page.setInterceptFileChooserDialog', { enabled: true });
+
+    const runProbe = async () => {
+      const res = (await chrome.debugger.sendCommand(target, 'Runtime.evaluate', {
+        expression: probeExpression,
+        returnByValue: true,
+      })) as { result?: { value?: { action?: string; x?: number; y?: number } | null } };
+      return res?.result?.value ?? null;
+    };
+
+    let probe = await runProbe();
+    if (probe?.action === 'click_tab' && typeof probe.x === 'number' && typeof probe.y === 'number') {
+      await clickPointOnAttachedTarget(target, probe.x, probe.y);
+      await sleep(650);
+      probe = await runProbe();
+    }
+
+    if (probe?.action === 'has_input') {
+      const doc = (await chrome.debugger.sendCommand(target, 'DOM.getDocument', { depth: -1, pierce: true })) as {
+        root?: Record<string, unknown>;
+      };
+      for (const rootId of collectDocRoots(doc?.root)) {
+        try {
+          const found = (await chrome.debugger.sendCommand(target, 'DOM.querySelector', {
+            nodeId: rootId,
+            selector: 'input[type="file"]',
+          })) as { nodeId?: number };
+          if (found?.nodeId) {
+            await chrome.debugger.sendCommand(target, 'DOM.setFileInputFiles', {
+              nodeId: found.nodeId,
+              files: [filePath],
+            });
+            return true;
+          }
+        } catch {
+          /* try next root */
+        }
+      }
+    }
+
+    if (probe?.action === 'click_browse' && typeof probe.x === 'number' && typeof probe.y === 'number') {
+      const chooserPromise = new Promise<{ backendNodeId?: number } | null>((resolve) => {
+        const timer = setTimeout(() => resolve(null), 5000);
+        onEvent = (source, method, params) => {
+          const matchesTarget =
+            (target.targetId && source.targetId === target.targetId) ||
+            (target.tabId !== undefined && source.tabId === target.tabId);
+          if (matchesTarget && method === 'Page.fileChooserOpened') {
+            clearTimeout(timer);
+            resolve((params ?? {}) as { backendNodeId?: number });
+          }
+        };
+        chrome.debugger.onEvent.addListener(onEvent);
+      });
+
+      await clickPointOnAttachedTarget(target, probe.x, probe.y);
+      const chooser = await chooserPromise;
+      if (chooser && typeof chooser.backendNodeId === 'number') {
+        await chrome.debugger.sendCommand(target, 'DOM.setFileInputFiles', {
+          backendNodeId: chooser.backendNodeId,
+          files: [filePath],
+        });
+        return true;
+      }
+    }
+
+    return false;
+  } catch {
+    return false;
+  } finally {
+    if (onEvent) {
+      chrome.debugger.onEvent.removeListener(onEvent);
+    }
+    if (attached) {
+      try {
+        await chrome.debugger.sendCommand(target, 'Page.setInterceptFileChooserDialog', { enabled: false });
+      } catch {
+        /* ignore */
+      }
+      try {
+        await chrome.debugger.detach(target);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
+/** Attach chrome.debugger to set a local file path or `file://` link on `<input type="file">` (including OOPIF iframes & JS Browse pickers). */
 export async function uploadFileViaDebugger(
   tabId: number,
   selector: string,
@@ -509,13 +753,19 @@ export async function uploadFileViaDebugger(
       //    hidden <input type="file"> on the parent Classroom page.
       const allTargets = await chrome.debugger.getTargets();
       const pickerTargets = allTargets.filter(
-        (t) => t.id && !t.attached && /docs\.google\.com\/picker|picker/i.test(t.url ?? '')
+        (t) =>
+          t.id &&
+          !t.attached &&
+          /docs\.google\.com\/(picker|upload)|drive\.google\.com\/picker|picker/i.test(t.url ?? '')
       );
       for (const pt of pickerTargets) {
         try {
-          if (await trySetFileOnTarget({ targetId: pt.id }, selector, cleanPath)) {
-            // Wait until Google Drive Picker finishes uploading and closes its iframe (up to 20s)
-            const waitEnd = Date.now() + 20000;
+          const uploaded =
+            (await trySetFileOnTarget({ targetId: pt.id }, selector, cleanPath)) ||
+            (await tryInterceptFileChooserOnTarget({ targetId: pt.id }, cleanPath));
+          if (uploaded) {
+            // Wait until Google Drive Picker finishes uploading and closes its iframe (up to 25s)
+            const waitEnd = Date.now() + 25000;
             while (Date.now() < waitEnd) {
               await sleep(600);
               try {
@@ -525,7 +775,7 @@ export async function uploadFileViaDebugger(
                 break;
               }
             }
-            await sleep(1500); // let Classroom render the attachment & flip "Mark as done" -> "Hand in"
+            await sleep(1800); // let Classroom render the attachment & flip "Mark as done" -> "Hand in"
             return;
           }
         } catch {
@@ -534,7 +784,10 @@ export async function uploadFileViaDebugger(
       }
 
       // 2. Try main tab (handles Gmail, GChat, Moodle, standard portals, same-origin iframes)
-      if (await trySetFileOnTarget({ tabId }, selector, cleanPath)) {
+      if (
+        (await trySetFileOnTarget({ tabId }, selector, cleanPath)) ||
+        (await tryInterceptFileChooserOnTarget({ tabId }, cleanPath))
+      ) {
         await sleep(1500);
         return;
       }
@@ -545,7 +798,10 @@ export async function uploadFileViaDebugger(
       );
       for (const ct of otherChildren) {
         try {
-          if (await trySetFileOnTarget({ targetId: ct.id }, selector, cleanPath)) {
+          if (
+            (await trySetFileOnTarget({ targetId: ct.id }, selector, cleanPath)) ||
+            (await tryInterceptFileChooserOnTarget({ targetId: ct.id }, cleanPath))
+          ) {
             await sleep(2500);
             return;
           }
@@ -885,17 +1141,19 @@ export async function sendStepToTab(
         if (!filePath) {
           return { ok: false, status: 'not_found', error: 'No local file path or link provided for upload step.' };
         }
-        // Try content script first (for targetText row matching), then fall back directly to
-        // chrome.debugger with `pierce: true` + OOPIF targeting so cross-origin iframes (Google Picker) work.
+        // Try content script first only for targetText row matching, otherwise go straight to
+        // chrome.debugger with `pierce: true` + OOPIF + fileChooser targeting so cross-origin iframes (Google Picker) work.
         let targetSelector = step.selector || 'input[type="file"]';
-        try {
-          const res = await sendToTab(tabId, {
-            type: 'REPLAY_STEP',
-            payload: { step, confirmed, expectedLabel },
-          });
-          if (res.ok && res.resolvedSelector) targetSelector = res.resolvedSelector;
-        } catch {
-          /* iframe or loading — debugger will pierce directly */
+        if (step.targetText) {
+          try {
+            const res = await sendToTab(tabId, {
+              type: 'REPLAY_STEP',
+              payload: { step, confirmed, expectedLabel },
+            });
+            if (res.ok && res.resolvedSelector) targetSelector = res.resolvedSelector;
+          } catch {
+            /* iframe or loading — debugger will pierce directly */
+          }
         }
         await uploadFileViaDebugger(tabId, targetSelector, filePath);
         return { ok: true, status: 'executed', matchedText: step.label || 'File uploaded' };
@@ -929,7 +1187,7 @@ export async function runDailyBriefing(
   onProgress?: (msg: string, stepIdx?: number) => void
 ): Promise<DailyBriefingData> {
   const win = await chrome.windows.create({
-    url: 'https://www.google.com/search?q=weather',
+    url: 'https://www.google.com/search?q=today+weather',
     focused: false,
     width: 1120,
     height: 820,
@@ -961,11 +1219,17 @@ export async function runDailyBriefing(
     return [];
   };
 
+  const LINK_STEP_DELAY_MS = 3000; // Pause between links so each page is visible during screen recording
+
   try {
-    const weatherItems = await scrapeUrl('https://www.google.com/search?q=weather', 'weather', 'Weather', 0);
+    const weatherItems = await scrapeUrl('https://www.google.com/search?q=today+weather', 'weather', 'Weather', 0);
+    await sleep(LINK_STEP_DELAY_MS);
     const scheduleItems = await scrapeUrl('https://calendar.google.com/calendar/u/0/r/day', 'calendar', "Today's Schedule", 1);
+    await sleep(LINK_STEP_DELAY_MS);
     const assignedItems = await scrapeUrl('https://classroom.google.com/u/0/a/not-turned-in/all', 'classroom', 'Assignment Deadlines', 2);
+    await sleep(LINK_STEP_DELAY_MS);
     const missingItems = await scrapeUrl('https://classroom.google.com/u/0/a/missing/all', 'classroom', 'Missing Assignments', 2);
+    await sleep(LINK_STEP_DELAY_MS);
     const deadlineItems = [
       ...missingItems.map((m) => `[MISSING] ${m}`),
       ...assignedItems,

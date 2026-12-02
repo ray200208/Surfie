@@ -1,7 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ChevronDown, Globe } from 'lucide-react';
-import type { PandaMessage } from '../shared/messages';
-import { getPendingParkingCapture } from '../shared/storage';
+import {
+  Activity,
+  AlertOctagon,
+  AlertTriangle,
+  ArrowLeft,
+  ChevronDown,
+  ExternalLink,
+  Globe,
+  ShieldCheck,
+} from 'lucide-react';
+import { sendToActiveTab, type PandaMessage } from '../shared/messages';
+import { getPendingParkingCapture, setPendingParkingCapture } from '../shared/storage';
+import type { PageSecurityReport } from '../shared/securityTypes';
+import {
+  HEALTH_THRESHOLDS,
+  TELEMETRY_EVENTS_KEY,
+  TELEMETRY_HEARTBEATS_KEY,
+  computeObservabilitySnapshot,
+  emitTelemetryHeartbeat,
+  loadTelemetryState,
+  track,
+  type HealthStatus,
+  type HeartbeatMap,
+  type TelemetryEvent,
+} from '../shared/telemetry';
 import type { ExecutionLayer, LanguageCode, PandaMode } from '../shared/types';
 import { LANGUAGE_META, LANGUAGE_ORDER } from '../shared/voiceClient';
 import { DemoModeProvider, useDemoMode } from './DemoModeContext';
@@ -31,6 +53,39 @@ const LAYER_LABELS: Record<ExecutionLayer, string> = {
   LAYER_D_VISION: 'Vision',
 };
 
+function openHealthBrowserWindow(): void {
+  if (typeof chrome === 'undefined' || !chrome.runtime?.getURL) return;
+  const targetUrl = chrome.runtime.getURL('health.html');
+
+  const createPopupWindow = () => {
+    if (chrome.windows?.create) {
+      void chrome.windows.create({
+        url: targetUrl,
+        type: 'popup',
+        width: 980,
+        height: 780,
+        focused: true,
+      });
+    } else if (chrome.tabs?.create) {
+      void chrome.tabs.create({ url: targetUrl, active: true });
+    }
+  };
+
+  if (chrome.tabs?.query) {
+    chrome.tabs.query({ url: targetUrl }, (existing) => {
+      const first = existing?.[0];
+      if (first?.id !== undefined && first.windowId !== undefined) {
+        void chrome.tabs.update(first.id, { active: true });
+        void chrome.windows?.update(first.windowId, { focused: true });
+      } else {
+        createPopupWindow();
+      }
+    });
+  } else {
+    createPopupWindow();
+  }
+}
+
 function hostnameFromUrl(url: string): string {
   try {
     return new URL(url).hostname || 'New Tab';
@@ -51,12 +106,108 @@ function AppShell() {
   const [incomingIdea, setIncomingIdea] = useState<string | null>(null);
   const [incomingNavQuery, setIncomingNavQuery] = useState<string | null>(null);
   const [demoMenuOpen, setDemoMenuOpen] = useState(false);
+  const [securityReport, setSecurityReport] = useState<PageSecurityReport | null>(null);
+  const [activeTabId, setActiveTabId] = useState<number | null>(null);
+  const [healthStatus, setHealthStatus] = useState<HealthStatus>('healthy');
+  const [hasTelemetryActivity, setHasTelemetryActivity] = useState(false);
 
   const isReplayingRef = useRef(false);
   const activeModeRef = useRef<PandaMode>(activeMode);
   const demoMenuRef = useRef<HTMLDivElement | null>(null);
   activeModeRef.current = activeMode;
 
+  const refreshPageSecurity = useCallback(async (userInitiated = false) => {
+    if (typeof chrome === 'undefined' || !chrome.tabs?.query) return null;
+    try {
+      const scanOp = () => sendToActiveTab({ type: 'SCAN_PAGE_SECURITY' });
+      const report = userInitiated
+        ? await track('Hidden-Fee Detector', scanOp, {
+            meta: { engine: 'Local DOM' },
+            onSuccessMeta: (r) => ({
+              domain: r.hostname.replace(/^www\./, '') || undefined,
+              detail:
+                r.threats.length > 0
+                  ? `${r.threats.length} alert${r.threats.length === 1 ? '' : 's'} (${r.riskLevel})`
+                  : 'No traps or threats found',
+            }),
+          })
+        : await scanOp();
+      setSecurityReport(report);
+      return report;
+    } catch {
+      setSecurityReport(null);
+      return null;
+    }
+  }, []);
+
+  const openSafetyPopup = useCallback(async () => {
+    const fresh = (await refreshPageSecurity(true)) ?? securityReport;
+    if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+      chrome.runtime.sendMessage(
+        {
+          type: 'OPEN_SAFETY_WINDOW',
+          payload: { tabId: activeTabId, report: fresh },
+        },
+        () => {
+          void chrome.runtime.lastError;
+        }
+      );
+    }
+  }, [activeTabId, refreshPageSecurity, securityReport]);
+
+  // Sidepanel presence heartbeat every 15s + live header status dot sync
+  useEffect(() => {
+    let mounted = true;
+    let latestEvents: TelemetryEvent[] = [];
+    let latestHeartbeats: HeartbeatMap = {};
+
+    const syncDot = () => {
+      if (!mounted) return;
+      const snap = computeObservabilitySnapshot(latestEvents, latestHeartbeats);
+      setHealthStatus(snap.healthStatus);
+      setHasTelemetryActivity(snap.hasActivity);
+    };
+
+    void loadTelemetryState().then((state) => {
+      latestEvents = state.events;
+      latestHeartbeats = state.heartbeats;
+      syncDot();
+    });
+
+    const onStorage = (
+      changes: Record<string, chrome.storage.StorageChange>,
+      area: string
+    ) => {
+      if (area !== 'local') return;
+      if (changes[TELEMETRY_EVENTS_KEY]) {
+        const next = changes[TELEMETRY_EVENTS_KEY].newValue;
+        latestEvents = Array.isArray(next) ? (next as TelemetryEvent[]) : [];
+        syncDot();
+      }
+      if (changes[TELEMETRY_HEARTBEATS_KEY]) {
+        const next = changes[TELEMETRY_HEARTBEATS_KEY].newValue;
+        latestHeartbeats = next && typeof next === 'object' ? (next as HeartbeatMap) : {};
+        syncDot();
+      }
+    };
+
+    if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
+      chrome.storage.onChanged.addListener(onStorage);
+    }
+
+    void emitTelemetryHeartbeat('sidepanel');
+    const timer = window.setInterval(() => {
+      void emitTelemetryHeartbeat('sidepanel');
+    }, HEALTH_THRESHOLDS.heartbeatIntervalMs);
+
+    return () => {
+      mounted = false;
+      window.clearInterval(timer);
+      if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
+        chrome.storage.onChanged.removeListener(onStorage);
+      }
+    };
+  }, []);
   useEffect(() => {
     if (!demoMenuOpen) return;
     const handleOutside = (event: MouseEvent) => {
@@ -71,7 +222,14 @@ function AppShell() {
   // Sync active tab metadata, open Parking Lot on right-click capture, or resume Replay
   useEffect(() => {
     void getPendingParkingCapture().then((pending) => {
-      if (pending) setActiveMode('parking_lot');
+      if (!pending) return;
+      const isFreshCapture =
+        typeof pending.capturedAt === 'number' && Date.now() - pending.capturedAt < 10_000;
+      if (isFreshCapture) {
+        setActiveMode('parking_lot');
+      } else {
+        void setPendingParkingCapture(null);
+      }
     });
 
     if (typeof chrome === 'undefined' || !chrome.tabs?.query) return;
@@ -79,9 +237,13 @@ function AppShell() {
     chrome.tabs.query({ active: true, currentWindow: true }, async (tabs) => {
       const tab = tabs[0];
       const rec = await getRecBuffer().catch(() => null);
+      if (tab?.id !== undefined) {
+        setActiveTabId(tab.id);
+      }
       if (tab?.url) {
         setActiveUrl(tab.url);
         setActiveTitle(tab.title ?? '');
+        void refreshPageSecurity();
       }
       if (rec?.active) {
         setActiveMode('replay');
@@ -90,16 +252,20 @@ function AppShell() {
 
     const handleRuntimeMessage = (message: PandaMessage) => {
       if (message?.type === 'ACTIVE_TAB_UPDATED') {
+        setActiveTabId(message.payload.tabId);
         setActiveUrl(message.payload.url);
         setActiveTitle(message.payload.title);
+        void refreshPageSecurity();
       } else if (message?.type === 'PARKING_CAPTURE_READY') {
         setActiveMode('parking_lot');
+      } else if (message?.type === 'SECURITY_REPORT_UPDATED') {
+        setSecurityReport(message.payload);
       }
     };
 
     chrome.runtime.onMessage.addListener(handleRuntimeMessage);
     return () => chrome.runtime.onMessage.removeListener(handleRuntimeMessage);
-  }, []);
+  }, [refreshPageSecurity]);
 
   useEffect(() => {
     if (activeMode === 'discovery' || activeMode === 'compare' || activeMode === 'home') {
@@ -179,6 +345,32 @@ function AppShell() {
         </div>
       </header>
 
+      {/* Live Surfie Guard Alert Bar when Phishing / Prompt Injection / High-Risk Threats are detected */}
+      {securityReport && securityReport.threats.length > 0 && (
+        <button
+          type="button"
+          onClick={() => void openSafetyPopup()}
+          className={`w-full border-b px-4 py-2 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer shrink-0 ${
+            securityReport.riskLevel === 'danger'
+              ? 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B] hover:bg-[#FEE2E2]'
+              : 'bg-[#FFFBEB] border-[#FDE68A] text-[#92400E] hover:bg-[#FEF3C7]'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {securityReport.riskLevel === 'danger' ? (
+              <AlertOctagon className="h-3.5 w-3.5 text-[#DC2626] shrink-0" />
+            ) : (
+              <AlertTriangle className="h-3.5 w-3.5 text-[#D97706] shrink-0" />
+            )}
+            <span className="text-[11px] font-bold truncate">
+              {securityReport.threats[0]?.title}
+              {securityReport.threats.length > 1 ? ` (+${securityReport.threats.length - 1})` : ''}
+            </span>
+          </div>
+          <span className="text-[10px] font-extrabold underline shrink-0">Inspect</span>
+        </button>
+      )}
+
       {/* Main Content (Panels stay mounted inside FeatureErrorBoundary so background Compare/Replay tasks continue safely) */}
       <main className="flex-1 overflow-y-auto p-4">
         <div className={activeMode === 'home' ? 'block' : 'hidden'}>
@@ -256,8 +448,8 @@ function AppShell() {
         </div>
       </main>
 
-      {/* Clean Footer + Bottom-Right Demo Controls Menu */}
-      <footer className="bg-white border-t border-[#E2E8F0] px-4 py-2.5 flex items-center justify-between gap-2 shrink-0">
+      {/* Slim Footer with Safety, Health & Demo Controls */}
+      <footer className="bg-white border-t border-[#E2E8F0] px-3 py-2 flex items-center justify-between gap-2 shrink-0">
         <div
           title={activeTitle || activeUrl}
           className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#64748B] min-w-0"
@@ -267,13 +459,69 @@ function AppShell() {
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {/* Health Monitor Capsule -> opens dedicated browser window */}
+          <button
+            type="button"
+            onClick={openHealthBrowserWindow}
+            title="Open Live Health dashboard in a new window"
+            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold transition-colors cursor-pointer ${
+              !hasTelemetryActivity
+                ? 'border-[#E2E8F0] bg-[#F4F7FB] text-[#475569] hover:border-[#BFDBFE] hover:bg-[#EFF6FF] hover:text-[#2563EB]'
+                : healthStatus === 'down'
+                  ? 'border-[#FECACA] bg-[#FEF2F2] text-[#DC2626] hover:bg-[#FEE2E2]'
+                  : healthStatus === 'degraded'
+                    ? 'border-[#FDE68A] bg-[#FFFBEB] text-[#B45309] hover:bg-[#FEF3C7]'
+                    : 'border-[#A7F3D0] bg-[#ECFDF5] text-[#059669] hover:bg-[#D1FAE5]'
+            }`}
+          >
+            <Activity className="h-3 w-3" />
+            <span>
+              {!hasTelemetryActivity
+                ? 'Health'
+                : healthStatus === 'down'
+                  ? 'Errors'
+                  : healthStatus === 'degraded'
+                    ? 'Degraded'
+                    : 'Healthy'}
+            </span>
+            <ExternalLink className="h-2.5 w-2.5 opacity-60" />
+          </button>
+
+          {/* Safety Capsule -> opens Surfie Guard popup window */}
+          <button
+            type="button"
+            onClick={() => void openSafetyPopup()}
+            title="Open Surfie Guard safety window"
+            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold transition-colors cursor-pointer ${
+              securityReport?.riskLevel === 'danger'
+                ? 'border-[#FECACA] bg-[#FEF2F2] text-[#DC2626] hover:bg-[#FEE2E2]'
+                : securityReport?.riskLevel === 'caution'
+                  ? 'border-[#FDE68A] bg-[#FFFBEB] text-[#B45309] hover:bg-[#FEF3C7]'
+                  : 'border-[#A7F3D0] bg-[#ECFDF5] text-[#059669] hover:bg-[#D1FAE5]'
+            }`}
+          >
+            {securityReport?.riskLevel === 'danger' ? (
+              <AlertOctagon className="h-3 w-3" />
+            ) : securityReport?.riskLevel === 'caution' ? (
+              <AlertTriangle className="h-3 w-3" />
+            ) : (
+              <ShieldCheck className="h-3 w-3" />
+            )}
+            {securityReport?.riskLevel === 'danger'
+              ? `${securityReport.threats.length} Threat${securityReport.threats.length === 1 ? '' : 's'}`
+              : securityReport?.riskLevel === 'caution'
+                ? `${securityReport.threats.length} Notice${securityReport.threats.length === 1 ? '' : 's'}`
+                : 'Safe'}
+            <ExternalLink className="h-2.5 w-2.5 opacity-60" />
+          </button>
+
           <div ref={demoMenuRef} className="relative">
             <button
               type="button"
               onClick={() => setDemoMenuOpen((prev) => !prev)}
               aria-expanded={demoMenuOpen}
               aria-haspopup="menu"
-              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
                 demoMode
                   ? 'border-[#7DD3FC] bg-[#EFF6FF] text-[#0284C7]'
                   : 'border-[#E2E8F0] bg-[#F4F7FB] text-[#64748B] hover:border-[#CBD5E1] hover:text-[#0F172A]'

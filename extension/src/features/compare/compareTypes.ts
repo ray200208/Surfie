@@ -82,7 +82,17 @@ export interface SiteCandidate {
 
 export interface DarkPatternFlag {
   id: string;
-  kind: 'pre_ticked_addon' | 'hidden_fee' | 'auto_renew' | 'non_refundable';
+  kind:
+    | 'pre_ticked_addon'
+    | 'pre_selected_radio'
+    | 'hidden_fee'
+    | 'auto_renew'
+    | 'non_refundable'
+    | 'fake_urgency'
+    | 'confirmshaming'
+    | 'emi_distortion'
+    | 'roach_motel'
+    | 'marketing_opt_in';
   label: string;
   severity: 'amber' | 'crimson';
   selector: string;

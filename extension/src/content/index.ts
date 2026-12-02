@@ -14,6 +14,9 @@ import type {
 } from '../shared/types';
 import { getSensitiveFieldReason, isOtpInputMetadata } from '../features/forms/focus/fieldSafety';
 import { clearHighlights, highlightElement } from './shadowOverlay';
+import { originsMatch, sanitizeUntrustedTextForLlm } from '../shared/securitySanitizer';
+import { HEALTH_THRESHOLDS, emitTelemetryHeartbeat } from '../shared/telemetry';
+import './surfGuard';
 import './focusSpotlight';
 import './focusScan';
 import './focusFill';
@@ -175,7 +178,7 @@ function isFinalSubmitElement(el: Element): boolean {
   if (el instanceof HTMLButtonElement && el.type.toLowerCase() === 'submit') return true;
   if (el instanceof HTMLInputElement && el.type.toLowerCase() === 'submit') return true;
   const label = `${el.textContent ?? ''} ${el.getAttribute('value') ?? ''} ${el.getAttribute('aria-label') ?? ''}`.toLowerCase();
-  return /\b(submit|send|hand in|turn in|resubmit|place order|confirm|pay now|checkout|complete)\b/.test(label);
+  return /\b(submit|send|hand in|turn in|resubmit|place order|confirm|pay now|checkout|complete|authorize|grant access|allow access|delete account|remove account|transfer|subscribe|upgrade|download)\b/.test(label);
 }
 
 function buildPageContext(): PageContext {
@@ -544,7 +547,7 @@ const CLICKABLE =
 function handleRecordClick(event: MouseEvent): void {
   if (!isRecording) return;
   if (!(event.target instanceof Element)) return;
-  if (event.target.closest('#pandapilot-shadow-root')) return;
+  if (event.target.closest('#pandapilot-shadow-root, #surfie-guard-banner-root')) return;
   let target: Element | null = event.target.closest(CLICKABLE);
   if (!target && event.target instanceof HTMLElement && event.target !== document.body && event.target !== document.documentElement) {
     target = event.target;
@@ -589,7 +592,7 @@ function handleRecordChange(event: Event): void {
 function handleKeydown(event: KeyboardEvent): void {
   if (!isRecording || event.key !== 'Enter' || event.isComposing) return;
   const active = document.activeElement instanceof Element ? document.activeElement : document.body;
-  if (active.closest('#pandapilot-shadow-root')) return;
+  if (active.closest('#pandapilot-shadow-root, #surfie-guard-banner-root')) return;
   if (isSensitiveField(active)) return;
   flushPending();
   // Make sure the typed text is stored as its own step before Enter (the change event may fire late).
@@ -759,6 +762,19 @@ function isClickableControl(el: Element): boolean {
   );
 }
 
+/** Avoid clicking overflow/three-dots menus (`⋮`) or "Copy link" icon buttons inside assignment rows. */
+function isAuxMenuControl(el: Element): boolean {
+  const aria = (el.getAttribute('aria-label') ?? '').trim();
+  const title = (el.getAttribute('title') ?? '').trim();
+  const combined = `${aria} ${title}`.toLowerCase();
+  if (el.getAttribute('aria-haspopup') === 'menu') return true;
+  if (/more options|options menu|copy link|more actions/i.test(combined)) return true;
+  if (!normText(el.textContent) && !(el instanceof HTMLAnchorElement && el.getAttribute('href'))) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Text-first lookup for portal/assignment items (e.g. assignment title).
  * If the matched element is a heading, label, or container, searches its enclosing
@@ -776,7 +792,7 @@ function findByTargetText(step: WorkflowStep): Element | null {
 
   const candidates = Array.from(
     document.querySelectorAll(
-      'h1, h2, h3, h4, h5, h6, a, button, li, tr, td, [role="listitem"], [role="row"], [role="button"], span, p, div'
+      'h1, h2, h3, h4, h5, h6, a, button, li, tr, td, [role="listitem"], [role="row"], [role="button"], [role="menuitem"], span, p, div'
     )
   ).filter((el) => !el.closest('#pandapilot-shadow-root') && isRenderedElement(el) && !isProfileLink(el));
 
@@ -801,16 +817,28 @@ function findByTargetText(step: WorkflowStep): Element | null {
     }
 
     if (step.action === 'click') {
-      if (isClickableControl(el)) return el;
+      if (isClickableControl(el) && !isAuxMenuControl(el)) return el;
       const ancestorClick = el.closest('a[href], button, [role="button"], [role="link"]');
-      if (ancestorClick && isRenderedElement(ancestorClick)) return ancestorClick;
-      let container: Element | null = el.closest(ROW_CONTAINER_SELECTOR) ?? el.parentElement;
+      if (ancestorClick && isRenderedElement(ancestorClick) && !isAuxMenuControl(ancestorClick)) {
+        return ancestorClick;
+      }
+      let container: Element | null = el.closest(`[data-stream-item-id], ${ROW_CONTAINER_SELECTOR}`) ?? el.parentElement;
       for (let depth = 0; depth < 2 && container && container !== document.body; depth++) {
-        const control = Array.from(
+        const detailsLink = Array.from(container.querySelectorAll('a[href*="/a/"], a[href*="/details"]')).find((c) =>
+          isRenderedElement(c)
+        );
+        if (detailsLink) return detailsLink;
+
+        const matchingControl = Array.from(
           container.querySelectorAll('a[href], button, [role="button"], input[type="submit"], input[type="button"]')
-        ).find((c) => isRenderedElement(c));
-        if (control) return control;
-        container = container.parentElement?.closest(ROW_CONTAINER_SELECTOR) ?? null;
+        ).find((c) => {
+          if (!isRenderedElement(c) || isAuxMenuControl(c)) return false;
+          const lbl = lc(`${c.textContent ?? ''} ${c.getAttribute('aria-label') ?? ''}`);
+          return lbl.includes(want) || /view (instructions|assignment|details)/i.test(lbl);
+        });
+        if (matchingControl) return matchingControl;
+
+        container = container.parentElement?.closest(`[data-stream-item-id], ${ROW_CONTAINER_SELECTOR}`) ?? null;
       }
       return el;
     }
@@ -820,7 +848,7 @@ function findByTargetText(step: WorkflowStep): Element | null {
   return null;
 }
 
-/** Resolve the recorded element: targetText → open dialog → selector → id → XPath → stable attributes → exact text. */
+/** Resolve the recorded element: targetText → open dialog → open menu → selector → id → XPath → stable attributes → exact text. */
 function resolveStepElement(step: WorkflowStep): Element | null {
   if (step.targetText) {
     // Strictly match by overridden/requested targetText (e.g. Assignment Name) without falling back to an old recorded URL/selector.
@@ -848,6 +876,37 @@ function resolveStepElement(step: WorkflowStep): Element | null {
           (el) => lc(el.textContent).includes(wantBtn) || lc(el.getAttribute('aria-label')).includes(wantBtn)
         );
         if (partialDialogBtn) return partialDialogBtn;
+        if (/^(hand\s*in|turn\s*in|resubmit)$/i.test(wantBtn)) {
+          const submitSynBtn = dialogButtons.find((el) =>
+            /^(hand\s*in|turn\s*in|resubmit)$/i.test(lc(el.textContent || el.getAttribute('aria-label')))
+          );
+          if (submitSynBtn) return submitSynBtn;
+        }
+      }
+    }
+
+    // If a dropdown menu (e.g. Classroom's `Add or create` menu) is open, match menu items cleanly
+    // while ignoring leading Material Icon ligature tokens like `attach_file File` or `add Link`.
+    const openMenus = Array.from(document.querySelectorAll('[role="menu"]')).filter(
+      (m) => !m.closest('#pandapilot-shadow-root') && isRenderedElement(m)
+    );
+    if (openMenus.length) {
+      const topMenu = openMenus[openMenus.length - 1];
+      const cleanMenuLabel = (raw?: string | null) =>
+        lc(raw).replace(/^[a-z0-9]+_[a-z0-9_]+\s+/, '').trim();
+      const wantMenu = cleanMenuLabel(step.label || step.target?.text || step.target?.ariaLabel);
+      if (wantMenu) {
+        const menuItems = Array.from(topMenu.querySelectorAll('[role="menuitem"], button, a')).filter((el) =>
+          isRenderedElement(el)
+        );
+        const exactMenu = menuItems.find(
+          (el) => cleanMenuLabel(el.textContent) === wantMenu || lc(el.getAttribute('aria-label')) === wantMenu
+        );
+        if (exactMenu) return exactMenu;
+        const partialMenu = menuItems.find(
+          (el) => cleanMenuLabel(el.textContent).includes(wantMenu) || lc(el.getAttribute('aria-label')).includes(wantMenu)
+        );
+        if (partialMenu) return partialMenu;
       }
     }
   }
@@ -990,7 +1049,7 @@ function resolveStepElement(step: WorkflowStep): Element | null {
       return r.width > 0 && r.height > 0;
     };
     const broad = Array.from(
-      document.querySelectorAll('a, button, li, [role="listitem"], [role="button"], [role="option"], h1, h2, h3, h4, h5, h6, span, p, div')
+      document.querySelectorAll('a, button, li, [role="listitem"], [role="button"], [role="menuitem"], [role="option"], h1, h2, h3, h4, h5, h6, span, p, div')
     ).filter((el) => !el.closest('#pandapilot-shadow-root') && isRendered(el));
     const exactBroad = broad
       .filter((el) => lc(el.textContent) === wantText)
@@ -1045,6 +1104,21 @@ async function replayStep(
     const [x, y] = (step.value ?? '0,0').split(',').map(Number);
     window.scrollTo({ left: x || 0, top: y || 0, behavior: 'auto' });
     return { ok: true, status: 'executed', matchedText: step.label };
+  }
+
+  // Origin Pinning: prevent open-redirect / hijacked tabs from receiving replayed fills, clicks, or uploads
+  if (step.url && !originsMatch(window.location.href, step.url)) {
+    let expectedOrigin = step.url;
+    try {
+      expectedOrigin = new URL(step.url).origin;
+    } catch {
+      /* keep raw url */
+    }
+    return {
+      ok: false,
+      status: 'origin_mismatch',
+      error: `SECURITY GATE ABORTED — Tab origin (${window.location.origin}) does not match recorded workflow origin (${expectedOrigin}).`,
+    };
   }
 
   const el = await waitForStepElement(step);
@@ -1454,7 +1528,7 @@ function estimateCloudCover(cond: string): number {
 }
 
 async function scrapeBriefing(source: 'calendar' | 'weather' | 'classroom'): Promise<{ items: string[] }> {
-  const clean = (s?: string | null) => (s ?? '').replace(/\s+/g, ' ').trim();
+  const clean = (s?: string | null) => sanitizeUntrustedTextForLlm(s ?? '').replace(/\s+/g, ' ').trim();
 
   if (source === 'weather') {
     const tempEl = Array.from(document.querySelectorAll('#wob_tm')).find((el) => isRenderedElement(el)) ?? document.querySelector('#wob_tm');
@@ -2003,6 +2077,19 @@ function clickNavElement(
   return { ok: false, error: 'Target element is not clickable.' };
 }
 
+// Lightweight active-tab heartbeat for Surfie's real-time Health tab (~15s while tab is visible)
+if (window.top === window) {
+  const sendTabHeartbeat = () => {
+    if (document.visibilityState === 'visible') {
+      void emitTelemetryHeartbeat('tab', window.location.hostname || undefined);
+    }
+  };
+  sendTabHeartbeat();
+  window.setInterval(sendTabHeartbeat, HEALTH_THRESHOLDS.heartbeatIntervalMs);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') sendTabHeartbeat();
+  });
+}
 chrome.runtime.onMessage.addListener((message: PandaMessage, _sender, sendResponse) => {
   if (!message || typeof message !== 'object') return false;
   const isTopFrame = window === window.top;

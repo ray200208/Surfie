@@ -37,6 +37,8 @@ export default defineConfig(({ mode }) => {
         input: {
           sidepanel: resolve(__dirname, 'sidepanel.html'),
           whiteboard: resolve(__dirname, 'whiteboard.html'),
+          health: resolve(__dirname, 'health.html'),
+          guard: resolve(__dirname, 'guard.html'),
           background: resolve(__dirname, 'src/background/service-worker.ts'),
         },
         output: {

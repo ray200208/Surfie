@@ -42,6 +42,7 @@ import {
   toTier,
 } from './trueCostEngine';
 import { WhiteboardCanvas } from './WhiteboardCanvas';
+import { track } from '../../shared/telemetry';
 
 const PRIORITY_OPTIONS: { id: ComparePriority; label: string }[] = [
   { id: 'balanced', label: 'Balanced' },
@@ -101,39 +102,64 @@ export const FullWhiteboardPage: React.FC = () => {
 
   const handleToggleAddon = async (optionId: string) => {
     if (!session) return;
-    const recalculated = session.options.map((opt) =>
-      opt.id === optionId ? recalculateOptionCost(opt, !opt.addonEnabled) : opt
+    const target = session.options.find((o) => o.id === optionId);
+    await track(
+      'True-Cost Calculator',
+      async () => {
+        const recalculated = session.options.map((opt) =>
+          opt.id === optionId ? recalculateOptionCost(opt, !opt.addonEnabled) : opt
+        );
+        const { options, recommendation, priorityUsed } = computeRecommendedDecision(
+          recalculated,
+          session.answers,
+          session.priority,
+          session.dynamicWeights
+        );
+        await persist({
+          ...session,
+          options,
+          recommendation,
+          priority: priorityUsed,
+          updatedAt: new Date().toISOString(),
+        });
+      },
+      {
+        meta: {
+          engine: 'Local Engine',
+          domain: target?.domain,
+          detail: target?.addonEnabled ? 'Stripped pre-ticked add-on' : 'Included optional add-on',
+        },
+      }
     );
-    const { options, recommendation, priorityUsed } = computeRecommendedDecision(
-      recalculated,
-      session.answers,
-      session.priority,
-      session.dynamicWeights
-    );
-    await persist({
-      ...session,
-      options,
-      recommendation,
-      priority: priorityUsed,
-      updatedAt: new Date().toISOString(),
-    });
   };
 
   const handlePriorityChange = async (nextPriority: ComparePriority) => {
     if (!session) return;
-    const { options, recommendation, priorityUsed } = computeRecommendedDecision(
-      session.options,
-      session.answers,
-      nextPriority,
-      session.dynamicWeights
+    await track(
+      'True-Cost Calculator',
+      async () => {
+        const { options, recommendation, priorityUsed } = computeRecommendedDecision(
+          session.options,
+          session.answers,
+          nextPriority,
+          session.dynamicWeights
+        );
+        await persist({
+          ...session,
+          options,
+          recommendation,
+          priority: priorityUsed,
+          updatedAt: new Date().toISOString(),
+        });
+      },
+      {
+        meta: {
+          engine: 'Local Engine',
+          domain: `${session.options.length} options`,
+          detail: `Re-ranked by ${nextPriority.replace('_', ' ')}`,
+        },
+      }
     );
-    await persist({
-      ...session,
-      options,
-      recommendation,
-      priority: priorityUsed,
-      updatedAt: new Date().toISOString(),
-    });
   };
 
   const handleJump = async (

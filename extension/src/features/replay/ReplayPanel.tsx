@@ -307,14 +307,33 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
     const rawList = activeSteps;
     if (!rawList.length || isReplaying) return;
 
+    // Apply user overrides BEFORE splicing synthetic upload steps so indices always stay aligned.
+    const steps: WorkflowStep[] = rawList.map((rawStep, idx) => {
+      const ov = stepOverrides[idx];
+      if (ov === undefined || ov.trim() === '') return rawStep;
+      const cleanOv = ov.trim();
+      if (rawStep.action === 'fill') return { ...rawStep, value: ov };
+      if (rawStep.action === 'upload') return { ...rawStep, filePath: cleanOv, value: cleanOv };
+      if (rawStep.action === 'click') {
+        return {
+          ...rawStep,
+          selector: '',
+          targetText: cleanOv,
+          label: cleanOv,
+          target: { tag: '*', text: cleanOv },
+        };
+      }
+      return rawStep;
+    });
+    const hadAssignmentOverride = steps.some((s) => s.action === 'click' && Boolean(s.targetText));
+
     // Quick-upload auto-splice: if the workflow opens a file picker (e.g. Classroom `Add or create` -> `Attach file/link` / `File`)
     // without an explicit `upload` step, require a file path and splice the `upload` step right after the LAST file-picker click.
     const isFileTrigger = (s: WorkflowStep) => {
       if (s.action !== 'click') return false;
       const lbl = (s.label || s.target?.text || '').trim();
-      return /^(file|upload|browse)$/i.test(lbl) || /attach[_\s-]*file|add\s*or\s*create/i.test(lbl);
+      return /^(file|upload|browse|browse files)$/i.test(lbl) || /attach[_\s-]*file|add\s*or\s*create/i.test(lbl);
     };
-    const steps: WorkflowStep[] = [...rawList];
     const hasExplicitUpload = steps.some((s) => s.action === 'upload');
     const lastFileClickIdx = steps.reduce((acc, s, i) => (isFileTrigger(s) ? i : acc), -1);
     if (!hasExplicitUpload && lastFileClickIdx >= 0) {
@@ -377,24 +396,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
     let finalSubmitConfirmed = false;
     for (let i = 0; i < steps.length; i++) {
       if (abortRef.current) break;
-      const rawStep = steps[i];
-      const ov = stepOverrides[i];
-      const step: WorkflowStep =
-        ov !== undefined && ov.trim() !== ''
-          ? rawStep.action === 'fill'
-            ? { ...rawStep, value: ov }
-            : rawStep.action === 'upload'
-              ? { ...rawStep, filePath: ov.trim(), value: ov.trim() }
-              : rawStep.action === 'click'
-                ? {
-                  ...rawStep,
-                  selector: '',
-                  targetText: ov.trim(),
-                  label: ov.trim(),
-                  target: { tag: '*', text: ov.trim() },
-                }
-                : rawStep
-          : rawStep;
+      const step = steps[i];
       setActiveStepIndex(i);
 
       if (isSensitiveStep(step)) {
@@ -402,13 +404,18 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
         continue;
       }
 
-      // Skip redundant clicks on hidden <input type="file"> right before an `upload` step
-      // (chrome.debugger injects the file directly without opening the OS file picker).
+      // Skip redundant clicks on hidden <input type="file"> or `Browse` buttons right before an `upload` step
+      // (chrome.debugger injects the file directly or intercepts the file chooser without opening the OS dialog).
       const nextStep = steps[i + 1];
+      const clickLbl = (step.label || step.target?.text || '').trim();
+      const isBrowseClick =
+        /^(browse|browse files|choose file|select files|select files from your device|upload from (your )?computer)$/i.test(
+          clickLbl
+        );
       if (
         step.action === 'click' &&
         nextStep?.action === 'upload' &&
-        (step.target?.type === 'file' || (step.target?.tag === 'input' && step.label === 'input'))
+        (step.target?.type === 'file' || (step.target?.tag === 'input' && step.label === 'input') || isBrowseClick)
       ) {
         setStatusAt(i, 'skipped');
         continue;
@@ -435,14 +442,15 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
 
       setStatusAt(i, 'running');
       const aborted = () => abortRef.current;
+      const stepTimeoutMs = step.action === 'upload' ? 35000 : 12000;
       try {
         // Follow navigations on the locked tab so switching tabs doesn't interrupt replay.
-        lockedTabId = await ensureStepPage(step, aborted, lockedTabId);
+        lockedTabId = await ensureStepPage(step, aborted, lockedTabId, hadAssignmentOverride);
         if (aborted()) break;
         let res =
           lockedTabId !== undefined
-            ? await sendStepToTab(lockedTabId, step, confirmed, aborted, 12000, expectedLabel)
-            : await sendStepWithRetry(step, confirmed, aborted, 10000, expectedLabel);
+            ? await sendStepToTab(lockedTabId, step, confirmed, aborted, stepTimeoutMs, expectedLabel)
+            : await sendStepWithRetry(step, confirmed, aborted, stepTimeoutMs, expectedLabel);
 
         // Content script may flag something as high-stakes that we didn't detect.
         if (res.status === 'requires_confirmation' && !confirmed) {
@@ -458,8 +466,8 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
           setStatusAt(i, 'running');
           res =
             lockedTabId !== undefined
-              ? await sendStepToTab(lockedTabId, step, true, aborted, 12000, previewLabel || undefined)
-              : await sendStepWithRetry(step, true, aborted, 10000, previewLabel || undefined);
+              ? await sendStepToTab(lockedTabId, step, true, aborted, stepTimeoutMs, previewLabel || undefined)
+              : await sendStepWithRetry(step, true, aborted, stepTimeoutMs, previewLabel || undefined);
         }
 
         if (res.status === 'skipped_sensitive') {
@@ -1579,6 +1587,7 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
         )}
 
         {activeSteps.length > 0 && (() => {
+          let seenCourseClick = false;
           let seenTargetClick = false;
           const hasUploadStep = activeSteps.some((st) => st.action === 'upload');
           const customizable = activeSteps
@@ -1595,27 +1604,38 @@ export const ReplayPanel: React.FC<ReplayPanelProps> = ({
                 };
               }
               const isMessagingUrl = Boolean(s.url && /\/(messaging|messages|chat|dm)/i.test(s.url));
+              const isClassroomHome = Boolean(s.url && /classroom\.google\.com\/(?:u\/\d+\/)?h\/?$/i.test(s.url));
               const isPortalUrl = Boolean(s.url && /(lms|moodle|classroom|portal|assignment|course|submit)/i.test(s.url));
               const isGenericControl =
-                /^(write a message|type a message|send|messaging|messages|close|attach|attach files|emoji|add or create|file|browse|upload|choose file|hand in|turn in|resubmit|submit|mark as done|classwork|stream|to[\s-]*do|home|calendar|enrolled|archived classes|settings|classroom|classes|google apps|gmail|compose)$/i.test(
+                /^(write a message|type a message|send|messaging|messages|close|attach|attach files|emoji|add or create|file|browse|browse files|upload|choose file|hand in|turn in|resubmit|submit|mark as done|classwork|stream|to[\s-]*do|home|calendar|enrolled|archived classes|settings|classroom|classes|google apps|gmail|compose|view instructions|view assignment|view details|my work|your work|my drive|recent|starred|computer|link|people|grades|assigned|missing|done|unsubmit)$/i.test(
                   (s.label || '').trim()
                 ) || /attach[_\s-]*file|add\s*or\s*create/i.test((s.label || '').trim());
               if (
                 s.action === 'click' &&
                 !isHighStakesStep(s) &&
                 s.target?.role !== 'textbox' &&
-                !isGenericControl &&
-                (Boolean(s.targetText) || (!seenTargetClick && (isMessagingUrl || isPortalUrl || hasUploadStep)))
+                !isGenericControl
               ) {
-                seenTargetClick = true;
-                const rawDefault = s.targetText || s.label || s.target?.text || '';
-                const cleanDefault = rawDefault.replace(/^assignment(?=[A-Z0-9])/i, '').trim();
-                return {
-                  idx,
-                  kind: 'click' as const,
-                  fieldLabel: isMessagingUrl ? 'Recipient / User' : 'Assignment Name',
-                  defaultVal: cleanDefault,
-                };
+                if (isClassroomHome && !seenCourseClick) {
+                  seenCourseClick = true;
+                  return {
+                    idx,
+                    kind: 'click' as const,
+                    fieldLabel: 'Course / Class Name',
+                    defaultVal: (s.targetText || s.label || s.target?.text || '').trim(),
+                  };
+                }
+                if (!isClassroomHome && (Boolean(s.targetText) || (!seenTargetClick && (isMessagingUrl || isPortalUrl || hasUploadStep)))) {
+                  seenTargetClick = true;
+                  const rawDefault = s.targetText || s.label || s.target?.text || '';
+                  const cleanDefault = rawDefault.replace(/^assignment(?=[A-Z0-9])/i, '').trim();
+                  return {
+                    idx,
+                    kind: 'click' as const,
+                    fieldLabel: isMessagingUrl ? 'Recipient / User' : 'Assignment Name',
+                    defaultVal: cleanDefault,
+                  };
+                }
               }
               return null;
             })
