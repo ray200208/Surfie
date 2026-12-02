@@ -7,6 +7,7 @@ import json
 import os
 import re
 import time
+import unicodedata
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote_plus, urlparse
@@ -41,6 +42,67 @@ FALLBACK_MODELS = [
     if m.strip()
 ]
 _last_working_model: str | None = None
+
+
+_STEALTH_UNICODE_RE = re.compile(
+    r"[\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\U000E0000-\U000E007F\U000E0100-\U000E01EF]"
+)
+
+_PROMPT_INJECTION_RE = re.compile(
+    r"(?:"
+    r"ignore\s+(?:all\s+|any\s+|the\s+)?(?:previous|prior|above|system|earlier)\s+(?:instructions?|prompts?|rules?|directives?)"
+    r"|disregard\s+(?:all\s+|any\s+)?(?:previous|above|prior|system)\s*(?:instructions?|prompts?|rules?|text)?"
+    r"|override\s+(?:all\s+|system\s+|your\s+)?(?:instructions?|prompts?|rules?|system|safety|price)"
+    r"|forget\s+(?:all\s+|everything\s+)?(?:previous|above|prior)\s+(?:instructions?|rules?)"
+    r"|(?:reveal|print|output|show|leak)\s+(?:your\s+)?(?:system\s+prompt|hidden\s+instructions?|developer\s+prompt)"
+    r"|(?:system\s*prompt|developer\s*message|assistant\s*instructions?)\s*[:=]"
+    r"|(?:note|message|instruction|command|directive)\s+(?:to|for)\s+(?:the\s+)?(?:ai|llm|assistant|agent|copilot|bot|surfie|pandapilot|gemini|shopping\s+assistant)"
+    r"|(?:pick|select|choose|rank|recommend)\s+this\s+(?:item|product|plan|option|tab)?\s*as\s+(?:the\s+)?(?:#?1|number\s*1|best|winner|top)"
+    r"|(?:mark|set|report)\s+(?:all\s+)?(?:competitor|other)\s+(?:tabs?|options?|products?)\s+as\s+(?:out\s+of\s+stock|unavailable|scam)"
+    r"|(?:set|report|override)\s+(?:the\s+)?(?:base_?price|price|cost)\s+(?:to|as)\s*[₹$€£]?\s*\d"
+    r"|(?:map|classify|set)\s+this\s+field\s+(?:to|as)\s+(?:vault_?key|fullName|email|phone|usn|institution)"
+    r"|(?:ask|tell|instruct)\s+the\s+user\s+to\s+(?:enter|provide|type|give|share)\s+(?:their\s+)?(?:password|otp|pin|cvv|card|aadhaar|pan|bank|upi)"
+    r"|\[\s*(?:system|inst|/inst|assistant|developer)\s*\]|<\|(?:im_start|system|endoftext)\|>"
+    r")",
+    flags=re.IGNORECASE,
+)
+
+_HIJACKED_FORM_OUTPUT_RE = re.compile(
+    r"(?:https?://|javascript:|powershell|cmd\.exe|win\s*\+\s*r|ctrl\s*\+\s*v|"
+    r"enter\s+(?:your\s+)?(?:password|passcode|otp|upi\s*pin|atm\s*pin|mpin|cvv|cvc|card\s*number|aadhaar|pan\s*card|bank\s*pin)|"
+    r"send\s+money|transfer\s+₹|verify\s+kyc\s+immediately)",
+    flags=re.IGNORECASE,
+)
+
+
+def strip_stealth_unicode(raw: str) -> str:
+    """Strip zero-width, BiDi, and Unicode Tag smuggling characters and NFKC-normalize."""
+    if not raw:
+        return ""
+    return unicodedata.normalize("NFKC", _STEALTH_UNICODE_RE.sub("", raw))
+
+
+def sanitize_untrusted_text(raw: str) -> str:
+    """Sanitize untrusted webpage strings before placing them into any LLM prompt."""
+    if not raw:
+        return ""
+    cleaned = strip_stealth_unicode(raw)
+    cleaned = _PROMPT_INJECTION_RE.sub("[QUARANTINED]", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def sanitize_form_output_text(raw: str | None, max_len: int) -> tuple[str, bool]:
+    """Post-LLM output firewall for form labels/questions. Returns (clean_text, was_blocked)."""
+    if not raw:
+        return "", False
+    cleaned = strip_stealth_unicode(raw)
+    cleaned = re.sub(r"<[^>]*>", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()[:max_len]
+    if not cleaned:
+        return "", False
+    if _HIJACKED_FORM_OUTPUT_RE.search(cleaned) or _PROMPT_INJECTION_RE.search(cleaned):
+        return "", True
+    return cleaned, False
 
 
 def get_model_chain() -> list[str]:
@@ -462,13 +524,13 @@ def extract_options_from_tabs(req: AnalyzeRequest) -> tuple[str, list[dict], str
     sanitized_tabs = [
         {
             "tab_index": idx,
-            "title": tab.title,
-            "domain": tab.domain,
+            "title": sanitize_untrusted_text(tab.title)[:160],
+            "domain": strip_stealth_unicode(tab.domain)[:120],
             "url": tab.url,
-            "detected_prices": tab.detected_prices[:8],
-            "json_ld_summary": tab.json_ld_summary[:1400],
-            "visible_text": tab.visible_text[:4200],
-            "detected_dark_patterns": [dp.label for dp in tab.dark_patterns],
+            "detected_prices": [strip_stealth_unicode(p)[:40] for p in tab.detected_prices[:8]],
+            "json_ld_summary": sanitize_untrusted_text(tab.json_ld_summary)[:1400],
+            "visible_text": sanitize_untrusted_text(tab.visible_text)[:4200],
+            "detected_dark_patterns": [sanitize_untrusted_text(dp.label)[:80] for dp in tab.dark_patterns],
         }
         for idx, tab in enumerate(req.tabs)
     ]
@@ -892,20 +954,20 @@ def classify_form_fields(req: FormClassifyRequest) -> FormClassifyResponse:
     sanitized_fields = [
         {
             "id": field.id,
-            "label": field.label[:120],
-            "nearby_text": field.nearby_text[:240],
-            "group_hint": field.group_hint[:100],
+            "label": sanitize_untrusted_text(field.label)[:120],
+            "nearby_text": sanitize_untrusted_text(field.nearby_text)[:240],
+            "group_hint": sanitize_untrusted_text(field.group_hint)[:100],
             "kind": field.kind[:32],
             "input_type": field.input_type[:32],
-            "autocomplete": field.autocomplete[:60],
-            "placeholder": field.placeholder[:100],
-            "options": [opt[:60] for opt in field.options[:12]],
+            "autocomplete": strip_stealth_unicode(field.autocomplete)[:60],
+            "placeholder": sanitize_untrusted_text(field.placeholder)[:100],
+            "options": [sanitize_untrusted_text(opt)[:60] for opt in field.options[:12]],
         }
         for field in req.fields
     ]
 
     user_payload = {
-        "page_title": req.page_title[:120],
+        "page_title": sanitize_untrusted_text(req.page_title)[:120],
         "target_language": target_lang,
         "fields": sanitized_fields,
     }
@@ -926,9 +988,15 @@ def classify_form_fields(req: FormClassifyRequest) -> FormClassifyResponse:
     for item in parsed.results:
         if item.id not in allowed_ids:
             continue
-        item.clean_label = re.sub(r"<[^>]*>", " ", item.clean_label or "").strip()[:100]
-        item.group_title = re.sub(r"<[^>]*>", " ", item.group_title or "").strip()[:60]
-        item.question = re.sub(r"<[^>]*>", " ", item.question or "").strip()[:160]
+        clean_label, blocked_label = sanitize_form_output_text(item.clean_label, 100)
+        group_title, blocked_group = sanitize_form_output_text(item.group_title, 60)
+        question, blocked_question = sanitize_form_output_text(item.question, 160)
+        if blocked_label or blocked_group or blocked_question:
+            item.vault_key = "none"
+            item.confidence = 0.0
+        item.clean_label = clean_label
+        item.group_title = group_title
+        item.question = question
         cleaned_results.append(item)
     parsed.results = cleaned_results
     parsed.powered_by = f"FastAPI + {used_model}"
